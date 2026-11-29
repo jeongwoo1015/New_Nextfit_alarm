@@ -374,3 +374,20 @@ SCENARIOS.update({s.name: s for s in [
     Scenario("night_raise_casual", "night", _raise_night("CASUAL"), _RAISE_TALK + ("응 괜찮아", "고마워 잘게"), tone="CASUAL",
              expect={"wake_raise": {"from": 1, "to": 3, "objects": False}, "farewell": True}),
 ]})
+
+# ---- 밤 대화: 중요한 날이라 볼륨이 올라가는 날은 그 일정을 이유로 알린다(11/29 서버 요청) ----
+_IMPORTANT_VIEW = SettingsView(music_genre="POP", wake_start_level=3, wake_state="RECOMMENDED", wake_raise_from=1, wake_raise_reason="09:30 면접")
+
+
+def _important_night(tone="FORMAL"):
+    return NightInput(persona=Persona("예준", tone, "KIND", "FEMALE", "KIND", 2), now_hhmm="22:10", tomorrow_wake_time="07:00",
+                      events_today=EVENTS, events_tomorrow=(CalendarEvent("면접", "09:30", "10:30"),), settings=_IMPORTANT_VIEW)
+
+
+_IMPORTANT_TALK = ("발표는 잘 끝났어요", "그냥 저녁 먹고 좀 쉬었어요", "내일은 면접 잘 보는 게 목표예요", "면접 말고는 딱히 없어요")
+SCENARIOS.update({s.name: s for s in [
+    Scenario("night_raise_important_ok", "night", _important_night(), _IMPORTANT_TALK + ("네 괜찮아요", "고마워요 잘게요"),
+             expect={"wake_raise": {"from": 1, "to": 3, "objects": False, "reason": "면접"}, "farewell": True}),
+    Scenario("night_raise_important_object", "night", _important_night(), _IMPORTANT_TALK + ("소리가 너무 클 것 같아요 그대로 두세요", "고마워요 잘게요"),
+             expect={"wake_raise": {"from": 1, "to": 3, "objects": True, "scope": "TODAY", "reason": "면접"}, "farewell": True}),
+]})

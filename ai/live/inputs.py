@@ -26,6 +26,7 @@ class CalendarEvent:
     start: str = ""
     end: str = ""
     all_day: bool = False
+    recurring: bool = False   # 반복 일정(폰 캘린더 RRULE 있음)인지. 앱이 읽어 넘긴다(11/29). 중요한 날 판단에서 반복 일정은 뺀다
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class SettingsView:
     wake_state: str = ""                  # RECOMMENDED(개인화가 정한 값) / EXPLORING(아직 맞는 단계를 찾는 중) / USER(사용자가 정한 값)
     wake_max_level: int | None = None     # 사용자가 정한 시작 단계 상한(없으면 None)
     wake_raise_from: int | None = None    # 밤 대화에서만: 내일 시작 단계(wake_start_level)가 이 단계보다 올라가는 날이면 이전 단계. 올라가지 않으면 None
+    wake_raise_reason: str = ""           # 밤 대화에서만: 중요한 날이라 올라가는 날이면 그 일정("09:00 면접", important_day.ImportantDayResult.event). 아니면 ""
 
 
 @dataclass(frozen=True)
