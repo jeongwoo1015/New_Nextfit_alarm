@@ -1,4 +1,4 @@
-# AI 파트 CONTRACTS (정의서 11/01 기준, 2026-11-14 갱신: 아침 순서표, 스트레칭 부위, 성격·강도, 영어 수준, 자막 숫자, 판정 보고 검사 추가 / 11/28 갱신: B31~B35 앱 요청서 11/27 반영)
+# AI 파트 CONTRACTS (정의서 11/01 기준, 2026-11-14 갱신: 아침 순서표, 스트레칭 부위, 성격·강도, 영어 수준, 자막 숫자, 판정 보고 검사 추가 / 11/28 갱신: B31~B35 앱 요청서 11/27 반영 / 11/29 갱신: B36 중요한 날 판단)
 
 ## 1. AI 파트 파일별 기능
 
@@ -19,6 +19,7 @@
 | 서버 | 스트레칭 알람 세션 시작 | `tasks.stretch_sets.all_area_steps()` | 부위 5개 루틴(전신·목어깨·팔손목·등허리골반·다리). 앱에 넘기고 `CoachingInput(stretch_routines=…)`에도 넘긴다 |
 | 서버 | 아침 세션 시작 | `personalization.intensity.today_intensity(설정 강도, history_from_sessions(최근 세션), 자동 여부)` | 그날 깨우는 말 강도(1~3). `Persona.intensity`로 넘기고 `APPLIED_INTENSITY`에 저장 |
 | 서버 | 배치 | `tasks.music.all_music_rows()` | AI 음악 9곡의 생성 프롬프트 |
+| 서버 | 밤 대화 토큰 발급(기상 볼륨 정하기 전), 밤 기록 추출 뒤 | `tasks.important_day.judge_important_day(내일 일정, 첫 알람 "HH:MM", llm, night_notes)` | 중요한 날인지(`important` True/False, 실패면 None), 이유 한 줄, 그 일정(`event`). B36 |
 
 ### 1-2. 파일별 기능
 
@@ -543,6 +544,21 @@ alter table rs_morning_session add constraint rs_morning_session_stretch_area_ch
 ### B35. 목소리 매핑은 그대로 (11/27 앱 요청서 5번, 11/28 결정)
 - 같은 모델·같은 방식으로 후보 13개를 들어 보고 지금 매핑을 유지하기로 했다: `FEMALE→Kore`, `MALE→Puck`, `NEUTRAL→Zephyr`(`live.config.VOICES`).
 - 미리 듣기 샘플이 필요하면 AI 파트가 세 목소리로 짧은 wav를 만들어 줄 수 있다. 샘플 API(`GET /voices/sample`)는 서버 몫이다.
+- 11/29: 앱 요청(샘플은 앱에 넣기)대로 "좋은 아침이에요. 일어날 시간이에요."를 실제 통화와 같은 모델·설정으로 읽힌 `voice_female`(Kore)·`voice_male`(Puck)·`voice_neutral`(Zephyr) wav 3개(24kHz 모노, 3.0~3.4초)를 만들어 앱 담당에게 따로 전달한다(저장소에는 넣지 않음).
+
+### B36. 기상 볼륨의 "중요한 날"을 AI가 판단 (11/28 서버 요청, 11/29 결정, AI 반영 완료)
+- **왜:** 서버 기본안(`wake_rules.is_important_day`: 내일 12:00 전 일정이 하나라도 있으면 중요)은 매일 있는 1교시 수업·출근 때문에 평일이 전부 중요한 날이 되고, 11:30 점심 약속처럼 기상과 상관없는 일정도 잡는다.
+- **중요한 날이면 바뀌는 것(그대로):** 기상 볼륨 Bandit이 그날 새 단계를 시험하지 않고 지금까지 가장 확실한 단계로 시작한다(`decide_start_level(important_day=True)`). 소리가 무조건 커지는 것은 아니고, 어제 시작 단계가 그 확실한 단계보다 낮았을 때만 올라간다. Bandit 규칙·학습·시뮬레이션은 바뀌지 않는다.
+- **판단(`tasks.important_day.judge_important_day`):**
+  1. 시간(코드): 첫 알람 시각부터 3시간까지(`WINDOW_MIN = 180`, 끝 포함) 시작하는 일정만 본다. 종일·시각 없음·알람 전 일정은 뺀다.
+  2. 반복(코드): `CalendarEvent.recurring=True`인 일정은 뺀다. 제목만 보고 반복 일정을 짐작하면 틀리기 쉬워서(예: "자료구조") AI에게 맡기지 않기로 했다(11/29).
+  3. 내용(AI): 남은 일정이 있을 때만 텍스트 모델이 면접·시험·발표·비행기·진료 예약처럼 늦잠 자면 놓치는 일정인지 본다. 수업·출근·운동·식사 약속·스터디는 아니고, 애매하면 아니다.
+  - 남은 일정이 없으면 AI를 부르지 않고 바로 `important=False`(대부분의 날). 실패·시간 초과면 `status="FAILED"`, `important=None` → 서버가 기존 시간 규칙으로 대신 판단한다.
+  - 토큰 발급 중에 부르므로 `GeminiText(timeout=FAST_TIMEOUT, deadline=FAST_DEADLINE)`(4초·5초)로 만든 llm을 넘긴다. 실제 모델 24번 호출에서 0.7~2.4초.
+- **굿나잇콜 안내:** 중요한 날이라 단계가 올라가는 날은 서버가 `SettingsView.wake_raise_reason`에 결과의 `event`(예: `"09:30 면접"`)를 넣는다. AI는 "내일 아침 9시 30분 면접 일정이 있어서 알람 소리를 1단계 대신 3단계에서 시작할게요."처럼 이유와 단계 숫자를 함께 말한다. 단계 숫자를 말하므로 기존 확인(`raise_announced`)이 그대로 통한다. 비우면 지금처럼 이유 없이 알린다.
+- **밤 대화에서 들은 일정(서버 요청 3):** 새 함수나 새 DB 칸 없이, 밤 기록 추출이 이미 저장하는 `tomorrow_notes`를 `night_notes`로 넘기면 함께 판단한다(시각을 말했으면 알람 뒤 3시간 안일 때만). 서버는 밤 기록 추출(`extract`)이 끝난 뒤 다시 불러 내일 결정을 고치면 된다. 단, 대화가 이미 끝나 올린다는 알림을 할 수 없으므로 올라가는 날은 기존 규칙대로 이전 단계를 유지(`hold_no_notice`)하고, 작은 소리 시험만 막는 효과가 있다.
+- **시험 결과(11/29):** 판단 함수 실제 모델 24번 — 면접·기말고사·비행기·치과·밤에 말한 아침 면접은 모두 중요, 카페·헬스·스터디·과목명만·저녁 약속은 모두 아님. "팀 미팅"처럼 애매한 제목은 두 번 중 한 번만 중요로 갈렸다. 굿나잇콜 안내 6번 모두 면접을 이유로 말하고 단계 숫자를 말함. 다만 내일 캘린더에 면접이 있으면 AI가 앞 답변에서 면접을 먼저 꺼내 문장 수가 넘는 일이 있었고(이유 없는 대조군도 6번 중 2번), 한 번은 알림을 내일 일정 질문과 같은 답변에 붙였다.
+
 
 ## 5. 서버 어댑터(`backend/clients/ai_gateway.py`) 수정 목록
 
@@ -597,3 +613,4 @@ alter table rs_morning_session add constraint rs_morning_session_stretch_area_ch
 18. **`report_bedtime`(잠든 시각):** 브리핑에서 `start_routine`·`end_session`·`reschedule_alarm`과 같은 응답에 함께 온다. 앱은 먼저 서버에 저장하고 세션을 닫는다(B33).
 19. **리포트 통계 날마다 하나:** 기상 성공률은 날마다 첫 알람 세션, 평균 기상 시각은 날마다 가장 이른 첫 응답. 서버 변경 없음(B34).
 20. **서버 시험 2개 갱신 필요:** `backend/tests/test_ai_real.py`의 브리핑 함수 목록 검사(`test_briefing_token_routine_and_skip`, `test_briefing_token_content_alarm`)에 `report_bedtime`이 `reschedule_alarm`과 `update_setting` 사이에 들어가야 한다(B33). 목록만 바꾸면 서버 시험 271개가 모두 통과하는 것을 확인했다.
+21. **중요한 날 판단(B36):** ① 앱: 폰 캘린더 `Instances`에서 반복 여부(`RRULE`이 있으면 반복)를 읽어 일정마다 `recurring`으로 보낸다. ② 서버: `CalendarEventIn`·`CalendarEvent`에 `recurring: bool = False`를 더하고 `ai.CalendarEvent(..., recurring)`로 넘긴다. 밤 토큰 발급 때 `wake_rules.is_important_day(events)` 대신 `judge_important_day(events_tomorrow, 첫 알람, 빠른 llm)`을 부르고, `important`가 None이면 기존 규칙으로 대신한다. 결과의 `reason`은 기상 로그에 남기고, 중요한 날이라 올라가는 날은 `settings_view`에서 `wake_raise_reason=event`를 넣는다. ③ (선택) 밤 기록 추출 뒤 `night_notes=tomorrow_notes`로 다시 불러 내일 결정을 고친다.
