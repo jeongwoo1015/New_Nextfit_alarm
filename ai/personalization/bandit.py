@@ -54,11 +54,11 @@ CONTEXT_FEATURES = ("tired",)             # 기본 2칸(피곤/그 외). ("wake"
 
 
 def context_key(stats: UserStats | None, condition: str | None = None, weekday: int | None = None, features=CONTEXT_FEATURES) -> str:
-    """상황을 칸 이름으로 바꾼다. weekday: 월=0 … 일=6 (day 특징을 쓸 때만 필요)."""
+    """상황을 칸 이름으로 바꾼다. weekday: 월=0 … 일=6 (day 특징을 쓸 때만 필요). 특징이 없으면 한 칸("all", 대화 길이 밴딧)."""
     unknown = [f for f in features if f not in FEATURES]
     if unknown:
         raise ValueError(f"알 수 없는 상황 특징: {unknown} (사용 가능: {sorted(FEATURES)})")
-    return "|".join(FEATURES[f](stats, condition, weekday) for f in features)
+    return "|".join(FEATURES[f](stats, condition, weekday) for f in features) or "all"
 
 
 def allowed_arms(condition: str | None = None, speech_style: str | None = None, arms=ARMS) -> tuple:
