@@ -88,6 +88,7 @@ class NightInput:
     routine_item_secs: tuple[int, ...] = ()  # routine_items와 같은 순서의 현재 시간(초). 비어 있으면 시간 없이 이름만 보여 준다
     allow_skip_coaching: bool = True   # 사용자가 먼저 '코칭 안 할래'라고 하면 받아들인다(정의서: 하루 한정 0 허용). AI가 먼저 권하지는 않는다
     settings: "SettingsView | None" = None   # 대화로 바꿀 수 있는 설정의 현재 값(update_setting)
+    rewake_notice: str = ""            # 다시 걸기 모드 안내(11/30): ON = 내일부터 켜진다고 미리 알림 / OFF = 이미 껐다고 알림 / "" = 없음. 서버가 넘긴다
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,8 @@ class BriefingInput:
     already_done: bool = False         # 오늘 루틴·콘텐츠를 이미 모두 마친 날(앱 재진입 등). 브리핑에서 루틴 안내·시작 질문 없이 짧게 칭찬만 한다
     settings: "SettingsView | None" = None   # 대화로 바꿀 수 있는 설정의 현재 값(update_setting)
     snoozes_today: int = 0             # 이 알람에서 이미 미룬 횟수(버튼·말 합산). 이름은 그대로지만 11/26부터 하루 합계가 아니라 알람(세션)마다 센다. 3번이면 더 미루지 않는다. 서버가 넘긴다
+    conversation_length: str = ""      # 대화 길이 short / standard / long(11/30 대화 길이 밴딧, AgentDecision.strategy.conversation_length). 비우면 strategy_block의 표시로 정한다(없으면 standard)
+    rewake: bool = False               # 다시 걸기 모드로 5분 뒤 다시 건 통화(11/30). 첫마디가 "방금 끊으셨죠? …"로 바뀐다. 길이는 처음 고른 것을 그대로 넘긴다
 
 
 @dataclass(frozen=True)
