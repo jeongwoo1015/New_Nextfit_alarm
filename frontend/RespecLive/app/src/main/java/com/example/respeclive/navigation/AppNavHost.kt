@@ -122,6 +122,7 @@ private fun MainNav(
     // 수신 화면에 표시할 시각 (알람으로 열렸을 때/디버그 진입 시 설정)
     var activeLabel by remember { mutableStateOf("") }
     var activeAlarmId by remember { mutableIntStateOf(-1) }
+    var activeRedial by remember { mutableStateOf(false) }   // 바로 끊은 뒤 다시 걸기로 울림
 
     // 알람으로 앱이 열리면 해당 화면(모닝콜/굿나잇콜)으로 이동
     LaunchedEffect(launch) {
@@ -129,6 +130,7 @@ private fun MainNav(
             nav.currentBackStackEntryFlow.first() // 내비게이션 그래프가 준비될 때까지 대기
             activeLabel = launch.label
             activeAlarmId = launch.alarmId
+            activeRedial = launch.redial
             nav.navigate(launch.route) { launchSingleTop = true }
             onLaunchHandled()
         }
@@ -195,6 +197,7 @@ private fun MainNav(
                 MorningCallScreen(
                     onSnooze = { if (!nav.popBackStack("home", inclusive = false)) nav.navigate("home") },
                     alarmId = activeAlarmId,
+                    redial = activeRedial,
                     alarmLabel = activeLabel.ifBlank { "오전 6:00" },
                     onFinish = {
                         nav.navigate("routine") {

@@ -17,6 +17,9 @@ class SnoozeResult(val snoozedUntilMs: Long?, val code: String?, val snoozesToda
 
 class CoachingToken(val auth: LiveAuth?, val steps: JSONArray?, val code: String?)
 
+/** 모닝콜 통화 한 번이 끝난 결과 (11/30): 바로 끊음이었나, 다시 걸 시각(있으면 그 시각에 알람 예약) */
+class CallEndResult(val quickHangup: Boolean, val redialAtMs: Long?)
+
 /**
  * 포춘 토큰 결과. auth가 null이면 포춘 단계를 건너뜀 (code: 서버 오류 코드, 503이면 AI_UNAVAILABLE).
  * text: AI가 읽을 문장(자막용), style: COOKIE 포춘쿠키 / HOROSCOPE 오늘의 운세, source: ai / fallback / safe
@@ -192,11 +195,33 @@ object RespecApi {
         return match?.optString("alarm_id")?.takeIf { it.isNotBlank() }
     }
 
-    /** 오늘 세션 만들기(또는 기존 세션) → SessionViewOut {session, steps, progress} */
-    suspend fun startMorning(alarmId: String): JSONObject? {
-        val r = ApiClient.post("/morning/sessions", JSONObject().put("alarm_id", alarmId)) ?: return null
+    /**
+     * 오늘 세션 만들기(또는 기존 세션) → SessionViewOut {session, steps, progress}.
+     * redial: 바로 끊은 뒤 서버가 예약한 다시 걸기로 울림 (11/30). 그 밖의 시작은 서버가 오늘 예약된 다시 걸기를 취소함
+     */
+    suspend fun startMorning(alarmId: String, redial: Boolean = false): JSONObject? {
+        val body = JSONObject().put("alarm_id", alarmId)
+        if (redial) body.put("redial", true)
+        val r = ApiClient.post("/morning/sessions", body) ?: return null
         return if (r.ok) r.json() else null
     }
+
+    /**
+     * 모닝콜 통화 한 번이 끝날 때마다 (11/30). reason: USER 종료 버튼·뒤로 가기 / ERROR 연결 오류 / INTERRUPTED 전화 수신 등,
+     * call: BRIEFING / FORTUNE / COACHING. 바로 끊음·대답 횟수는 서버가 transcript로 판정하므로 바로 끊어도 꼭 보냄
+     */
+    suspend fun callEnd(sessionId: String, reason: String, call: String, transcript: JSONArray): CallEndResult? {
+        val body = JSONObject().put("reason", reason).put("call", call).put("transcript", transcript)
+        val r = ApiClient.post("/morning/sessions/$sessionId/call-end", body) ?: return null
+        if (!r.ok) return null
+        val json = r.json() ?: return null
+        val at = json.takeUnless { it.isNull("redial_at") }?.optString("redial_at")?.takeIf { it.isNotBlank() }?.let { parseServerTime(it) }
+        return CallEndResult(json.optBoolean("quick_hangup", false), at)
+    }
+
+    /** 다시 걸기 예약을 앱이 취소함 (다른 알람이 울림 등). 서버는 예약 중일 때만 바꿈 */
+    suspend fun cancelRedial(sessionId: String): Boolean =
+        ApiClient.post("/morning/sessions/$sessionId/redial/cancel")?.ok == true
 
     suspend fun todaySession(): JSONObject? {
         val r = ApiClient.get("/morning/sessions/today") ?: return null
@@ -252,8 +277,8 @@ object RespecApi {
         ApiClient.post("/morning/sessions/$sessionId/response")?.ok == true
 
     /** 로컬 알람에 대응하는 서버 알람으로 오늘 세션 시작. 알람이 울릴 때(스누즈 뒤 다시 울릴 때도) 호출 → 같은 세션 */
-    suspend fun startMorningFor(alarm: Alarm?): JSONObject? =
-        (alarm?.serverId ?: serverAlarmId(alarm?.hour, alarm?.minute))?.let { startMorning(it) }
+    suspend fun startMorningFor(alarm: Alarm?, redial: Boolean = false): JSONObject? =
+        (alarm?.serverId ?: serverAlarmId(alarm?.hour, alarm?.minute))?.let { startMorning(it, redial) }
 
     /**
      * 미루기. 버튼은 둘 다 null(서버가 5분), 말로 미루기(AI reschedule_alarm, CONTRACTS B21)는 minutesLater(1~60) 또는

@@ -55,7 +55,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.example.respeclive.BuildConfig
 import com.example.respeclive.audio.AlarmVibrator
 import com.example.respeclive.data.AlarmRepository
+import com.example.respeclive.data.ApiClient
+import com.example.respeclive.data.RedialStore
 import com.example.respeclive.data.RespecApi
+import org.json.JSONObject
 import com.example.respeclive.data.ServerAuth
 import com.example.respeclive.data.WakeHistory
 import kotlinx.coroutines.launch
@@ -89,7 +92,7 @@ private fun readPermissions(context: Context): PermissionState {
 }
 
 /**
- * 설정: 언어 / 알람(진동) / 권한(알림, 전체 화면 알람, 다른 앱 위에 표시, 배터리 최적화 제외, 마이크) / 의견 / 정보.
+ * 설정: 언어 / 알람(진동, 바로 끊으면 다시 걸기) / 권한(알림, 전체 화면 알람, 다른 앱 위에 표시, 배터리 최적화 제외, 마이크) / 의견 / 정보.
  * 권한은 허용돼 있으면 '허용됨', 아니면 바로가기 표시이고, 누르면 그 권한의 시스템 설정 화면을 엶
  */
 @Composable
@@ -284,21 +287,33 @@ fun SettingsScreen(onBack: () -> Unit) {
         Section("알람") {
             var vibrate by remember { mutableStateOf(AlarmVibrator.isEnabled(context)) }
             SettingRow("진동", "알람이 울릴 때 진동도 함께 울려요. 잘 못 일어나는 날이 이어지면 더 세게 울려요.", trailing = {
-                Switch(
-                    checked = vibrate,
-                    onCheckedChange = { vibrate = it; AlarmVibrator.setEnabled(context, it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = RespecColors.OnAccent,
-                        checkedTrackColor = RespecColors.Lime,
-                        checkedBorderColor = RespecColors.Lime,
-                        uncheckedThumbColor = RespecColors.TextSub,
-                        uncheckedTrackColor = RespecColors.Background,
-                        uncheckedBorderColor = RespecColors.TextSub.copy(alpha = 0.5f)
-                    )
-                )
+                SettingSwitch(vibrate) { vibrate = it; AlarmVibrator.setEnabled(context, it) }
             }) {
                 vibrate = !vibrate
                 AlarmVibrator.setEnabled(context, vibrate)
+            }
+            Divider()
+            // 바로 끊으면 다시 걸기 (11/30, 서버 설정 redial_enabled). 서버 값을 받기 전에는 누를 수 없음.
+            // 화면은 바로 바꾸고, 저장에 실패하면 되돌림. 끄면 기기에 예약된 다시 걸기도 취소
+            var redial by remember { mutableStateOf<Boolean?>(null) }
+            LaunchedEffect(Unit) {
+                redial = RespecApi.profile()?.optJSONObject("setting")?.optBoolean("redial_enabled", true)
+            }
+            fun setRedial(on: Boolean) {
+                val before = redial ?: return
+                redial = on
+                if (!on) RedialStore.cancel(context)
+                scope.launch {
+                    if (RespecApi.updateSetting(JSONObject().put("redial_enabled", on)) == null) {
+                        redial = before
+                        Toast.makeText(context, ApiClient.lastError ?: "저장하지 못했어요.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            SettingRow("바로 끊으면 다시 걸기", "대답하기 전에 끊는 날이 잦으면 5분 뒤 넥스티가 한 번 더 전화해요.", trailing = {
+                SettingSwitch(redial == true, enabled = redial != null) { setRedial(it) }
+            }) {
+                redial?.let { setRedial(!it) }
             }
         }
 
@@ -359,6 +374,24 @@ fun SettingsScreen(onBack: () -> Unit) {
 
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** 설정 스위치 (켜짐은 라임) */
+@Composable
+private fun SettingSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onChange,
+        enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = RespecColors.OnAccent,
+            checkedTrackColor = RespecColors.Lime,
+            checkedBorderColor = RespecColors.Lime,
+            uncheckedThumbColor = RespecColors.TextSub,
+            uncheckedTrackColor = RespecColors.Background,
+            uncheckedBorderColor = RespecColors.TextSub.copy(alpha = 0.5f)
+        )
+    )
 }
 
 /** 작은 회색 제목 + 흰 카드 */

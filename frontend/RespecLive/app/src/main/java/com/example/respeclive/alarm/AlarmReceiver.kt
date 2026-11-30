@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import com.example.respeclive.data.AlarmRepository
 import com.example.respeclive.data.AlarmType
+import com.example.respeclive.data.RedialStore
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getIntExtra(AlarmExtras.ID, -1)
         val type = intent.getStringExtra(AlarmExtras.TYPE) ?: AlarmType.WAKE.name
         val label = intent.getStringExtra(AlarmExtras.LABEL) ?: ""
+        val redial = intent.getBooleanExtra(AlarmExtras.REDIAL, false)
 
         AlarmRepository.init(context)
         val alarm = AlarmRepository.get(id)
@@ -25,6 +27,8 @@ class AlarmReceiver : BroadcastReceiver() {
             alarm?.takeIf { it.type == AlarmType.BEDTIME && it.enabled }?.let { BedtimeReminder.ring(context, it, previousShift) }
             return
         }
-        AlarmNotifier.show(context, id, type, label)
+        // 다시 걸기가 울렸으면 예약 기록만 지우고, 그 전에 다른 모닝콜 알람이 울렸으면 다시 걸기를 취소 (다음 알람 우선, 11/30)
+        if (redial) RedialStore.fired(context) else RedialStore.cancel(context)
+        AlarmNotifier.show(context, id, type, label, redial)
     }
 }

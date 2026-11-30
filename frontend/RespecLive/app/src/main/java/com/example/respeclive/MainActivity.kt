@@ -159,7 +159,8 @@ class MainActivity : ComponentActivity() {
             AlarmRepository.init(this)
             AlarmRepository.get(id)?.let { BedtimeReminder.answerNow(this, it) }
         }
-        launchRequest = AlarmLaunch(route = type.route, label = label, alarmId = id)
+        val redial = intent.getBooleanExtra(AlarmExtras.REDIAL, false)
+        launchRequest = AlarmLaunch(route = type.route, label = label, alarmId = id, redial = redial)
     }
 
     private fun setLockScreenMode(on: Boolean) {

@@ -71,6 +71,7 @@ import com.example.respeclive.data.DeviceLocation
 import com.example.respeclive.data.FortuneToken
 import com.example.respeclive.data.MusicStore
 import com.example.respeclive.data.NightMessageStore
+import com.example.respeclive.data.RedialStore
 import com.example.respeclive.data.RespecApi
 import com.example.respeclive.data.RoutineRepository
 import com.example.respeclive.live.LiveAuth
@@ -134,6 +135,11 @@ private const val STAGE_BRIEFING = "BRIEFING"
 private const val STAGE_ONE_LINER = "ONE_LINER"
 private const val STAGE_COACHING = "COACHING"
 private const val STAGE_FORTUNE = "FORTUNE"
+
+// 끝난 통화의 종류 (call-end의 call, 11/30). 바로 끊음·대답 횟수는 서버가 브리핑 통화만 셈
+private const val CALL_BRIEFING = "BRIEFING"
+private const val CALL_FORTUNE = "FORTUNE"
+private const val CALL_COACHING = "COACHING"
 private val PLAN_STAGES = setOf(STAGE_BRIEFING, STAGE_ONE_LINER, STAGE_COACHING, STAGE_FORTUNE)
 /** 서버가 순서표를 주지 않을 때의 순서. AI 프롬프트도 순서표가 없으면 이 순서(LEGACY_ORDER)로 안내함 */
 private val LEGACY_PLAN = listOf(STAGE_BRIEFING, STAGE_ONE_LINER, STAGE_FORTUNE, STAGE_COACHING)
@@ -155,6 +161,8 @@ private const val REWAKE_NOTICE = "(앱 알림: 재기상 음악 재생)"
 private const val SNOOZE_CLOSE_MS = 2_000L
 /** 모닝콜을 끝까지 마친 뒤 완료 기록(POST /complete) 응답을 기다리는 최대 시간 (넘으면 요청은 뒤에서 계속하고 화면은 넘어감) */
 private const val COMPLETE_WAIT_MS = 3_000L
+/** 통화를 끝내기 직전 이 시간 안에 폰 전화가 울렸거나 통화 중이었으면 사용자가 끊은 게 아니라 전화 수신으로 봄 (call-end INTERRUPTED) */
+private const val PHONE_CALL_WINDOW_MS = 60_000L
 
 /** 판정 보고가 사용자 말 받아쓰기보다 먼저 올 때, 받아쓰기를 기다리는 시간 (B19) */
 private const val REPORT_SPEECH_WAIT_MS = 1_500L
@@ -246,6 +254,9 @@ fun MorningChatScreen(
     // 말로 미룸: AI가 reschedule_alarm을 부른 순간부터 true. 이후 통화가 끝나면(저절로든 종료 버튼이든) 리포트 없이 홈으로
     var snoozedByVoice by remember { mutableStateOf(false) }
     var snoozeJob by remember { mutableStateOf<Deferred<String>?>(null) }
+    // 지금 열려 있는 통화 종류 (BRIEFING / FORTUNE / COACHING, 끝났다고 보고했으면 null). 통화 한 번마다 call-end를 한 번 보냄 (11/30)
+    val openCallKind = remember { arrayOfNulls<String>(1) }
+    val phoneCallAt = remember { longArrayOf(0L) }    // 폰 전화가 울리거나 통화 중인 것을 마지막으로 본 시각
 
     /**
      * 말로 미루기 요청을 서버에 보내고 다시 울릴 알람을 예약 (한 번만). 화면을 벗어나도 끝까지 하도록 앱 전체 범위에서 실행.
@@ -274,7 +285,40 @@ fun MorningChatScreen(
         }.also { snoozeJob = it }
     }
 
+    /** 새 통화를 열 때 종류를 기억 (끝날 때 call-end로 보냄) */
+    fun openCall(kind: String) {
+        openCallKind[0] = kind
+        phoneCallAt[0] = 0L
+    }
+
+    /**
+     * 열려 있는 통화가 끝났다고 서버에 보고 (11/30 call-end). 첫 질문에 대답하기 전에 직접 끊었는지는 서버가 transcript로 판정하므로
+     * 바로 끊어도 그 통화의 원문을 꼭 보냄. 다시 걸기가 켜진 사용자가 바로 끊었으면 서버가 준 시각(5분 뒤)에 알람을 예약.
+     * reason: USER 사용자가 끊음(종료 버튼·뒤로 가기) 또는 순서대로 다음 통화로 넘어감 / ERROR 연결 오류 / INTERRUPTED 화면을 벗어남.
+     * 끊기 직전에 폰 전화가 울렸으면 USER 대신 INTERRUPTED.
+     * userHangup: 사용자가 직접 끊었을 때만 true. 순서대로 넘어간 통화를 바로 끊음으로 잘못 판정해도 다시 걸기는 예약하지 않음
+     */
+    fun reportCallEnd(reason: String, userHangup: Boolean = false) {
+        val call = openCallKind[0] ?: return
+        openCallKind[0] = null
+        val sid = sessionId ?: initialSession?.optJSONObject("session")?.optString("session_id")?.takeIf { it.isNotBlank() } ?: return
+        val transcript = client.transcriptJson()
+        val am = context.getSystemService(AudioManager::class.java)
+        val phone = am?.mode == AudioManager.MODE_RINGTONE || am?.mode == AudioManager.MODE_IN_CALL ||
+            (phoneCallAt[0] > 0 && System.currentTimeMillis() - phoneCallAt[0] < PHONE_CALL_WINDOW_MS)
+        val why = if (reason == "USER" && phone) "INTERRUPTED" else reason
+        val app = context.applicationContext
+        val alarm = alarmId
+        ApiClient.scope.launch {
+            val r = RespecApi.callEnd(sid, why, call, transcript) ?: return@launch
+            val at = r.redialAtMs ?: return@launch
+            if (userHangup && why == "USER") RedialStore.schedule(app, alarm, sid, at)
+            else RespecApi.cancelRedial(sid)
+        }
+    }
+
     fun finish() {
+        reportCallEnd("USER", userHangup = true)
         if (snoozedByVoice) {
             // 안내 음성 도중에 종료를 눌렀으면 아직 보내지 않은 미루기를 지금 보냄 (이미 보냈으면 그대로)
             (sessionId ?: initialSession?.optJSONObject("session")?.optString("session_id")?.takeIf { it.isNotBlank() })
@@ -315,6 +359,7 @@ fun MorningChatScreen(
         CallAudio.volumeKeys(context, AudioManager.STREAM_VOICE_CALL)
         onDispose {
             view.keepScreenOn = false
+            reportCallEnd("INTERRUPTED")     // 끝내지 않은 채 화면을 벗어남 (다른 알람이 울리는 등)
             CallAudio.release(context)
             CallAudio.volumeKeys(context, AudioManager.USE_DEFAULT_STREAM_TYPE)
             client.release()
@@ -331,10 +376,19 @@ fun MorningChatScreen(
 
     LaunchedEffect(muted) { client.setMuted(muted) }
 
+    // 연결이 끊겨 다시 연결하지 못함 → 연결 오류로 보고
+    LaunchedEffect(status) {
+        if (status == LiveClient.Status.Error) reportCallEnd("ERROR")
+    }
+
     LaunchedEffect(Unit) {
+        val am = context.getSystemService(AudioManager::class.java)
         while (true) {
             delay(1000)
             elapsed += 1
+            // 폰 전화가 울리거나 통화 중 (권한 없이 볼 수 있는 오디오 모드로 확인)
+            val mode = am?.mode
+            if (mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL) phoneCallAt[0] = System.currentTimeMillis()
         }
     }
 
@@ -655,12 +709,14 @@ fun MorningChatScreen(
             fortune = FortuneShow(t.text, t.style, basedOn)
             client.stop()
             // 듣기만 하는 단계지만 마이크는 열어 둠(보내지는 않음): 마이크가 닫히면 폰이 다른 음량 경로로 재생해 목소리가 작아짐
+            openCall(CALL_FORTUNE)
             client.start(listen = false, silentMic = true) { auth }
             val read = client.awaitFirstTurn(FORTUNE_MAX_MS)
             fortuneOpen = true
             if (read || t.text != null) delay(FORTUNE_HOLD_MS)
             // 포춘 세션에서 온 함수 호출은 쓰지 않음
             while (toolEvents.tryReceive().isSuccess) Unit
+            reportCallEnd("USER")
             return true
         }
 
@@ -705,6 +761,7 @@ fun MorningChatScreen(
 
             // 첫 연결은 받아 둔 토큰, 재연결은 서버가 남은 단계만 넣은 새 토큰
             var pending: LiveAuth? = firstAuth
+            openCall(CALL_COACHING)
             client.start {
                 pending?.also { pending = null } ?: RespecApi.coachingToken(sid).let { r ->
                     r.steps?.let { steps -> withContext(Dispatchers.Main) { RoutineRepository.applySteps(steps) } }
@@ -722,6 +779,7 @@ fun MorningChatScreen(
             client.awaitReplyEnd()
             client.pauseMic()
             reportLock.withLock { flushHeld() }      // 아직 보류 중인 판정도 AI의 판정대로 기록 (리포트에 반영)
+            reportCallEnd("USER")
             if (snoozed) voiceSnooze(sid)
             return snoozed
         }
@@ -752,6 +810,7 @@ fun MorningChatScreen(
         val placeJob = async { DeviceLocation.lastKnown(context) }   // 재연결 때마다 다시 찾지 않도록 한 번만
         stage = Stage.Briefing
         notice = "넥스티와 연결하는 중…"
+        openCall(CALL_BRIEFING)
         client.start {
             // 오늘 일정은 폰 캘린더에서 (권한은 밤 대화에서 받음. 없으면 빈 일정), 날씨용 위치는 마지막으로 알던 위치
             RespecApi.briefingToken(sid, CalendarEvents.today(context), placeJob.await())
@@ -762,6 +821,7 @@ fun MorningChatScreen(
         val briefingEvent = toolEvents.receive()
         client.awaitReplyEnd()      // AI의 마지막 말을 끝까지 들려줌
         client.pauseMic()
+        reportCallEnd("USER")       // 브리핑 통화 끝 (대답 횟수는 서버가 이 원문으로 셈)
 
         if (briefingEvent == "reschedule_alarm") {
             voiceSnooze(sid)

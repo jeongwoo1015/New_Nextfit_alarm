@@ -59,6 +59,7 @@ private const val AUTO_ANSWER_DELAY_MS = 3_000L
  * 알람 수신 화면 → 밀어서 받으면 아침 대화 화면.
  * 알람이 울리면 바로 서버 세션을 만든다 (스누즈 뒤 다시 울려도 같은 세션). 스누즈에도 세션 id가 필요하다.
  * onCallEnded: 받은 통화가 끝났을 때 (세션 id, 통화 길이 초). 받지 않고 끄거나 세션이 없으면 onFinish
+ * redial: 바로 끊은 뒤 서버가 예약한 다시 걸기로 울림 (11/30). 받기를 기다리지 않고 바로 연결
  */
 @Composable
 fun MorningCallScreen(
@@ -66,6 +67,7 @@ fun MorningCallScreen(
     onCallEnded: (sessionId: String, talkSec: Int) -> Unit,
     onSnooze: () -> Unit = onFinish,
     alarmId: Int = -1,
+    redial: Boolean = false,
     alarmLabel: String = "오전 6:00"
 ) {
     val context = LocalContext.current
@@ -99,7 +101,7 @@ fun MorningCallScreen(
     LaunchedEffect(Unit) {
         val local = AlarmRepository.get(alarmId)
             ?: AlarmRepository.alarms.firstOrNull { it.type == AlarmType.WAKE && it.enabled }
-        session = RespecApi.startMorningFor(local)?.also { RoutineRepository.applyView(it) }
+        session = RespecApi.startMorningFor(local, redial)?.also { RoutineRepository.applyView(it) }
         RoutineRepository.loadPlan()   // 단계가 생기기 전 체크리스트는 이 세션 알람의 루틴
     }
 
@@ -118,7 +120,10 @@ fun MorningCallScreen(
             },
             // 이 알람을 3번 다 미룬 뒤 다시 울리면 받기를 기다리지 않고 모닝콜을 바로 시작함 (11/26).
             // 사용자가 반응한 게 아니므로 받은 단계는 보고하지 않음 (null로 보내면 모든 단계 실패로 학습됨)
-            autoAnswer = !snoozing && snoozesToday >= SnoozeCount.MAX_PER_ALARM,
+            // 다시 걸기(11/30)도 같은 흐름: 받기 없이 바로 연결하고 받은 단계는 보고하지 않음 (서버가 볼륨 학습에서 뺌)
+            autoAnswer = redial || (!snoozing && snoozesToday >= SnoozeCount.MAX_PER_ALARM),
+            autoAnswerText = if (redial) "방금 끊어서 넥스티가 한 번 더 연결할게요."
+            else "이 알람은 ${SnoozeCount.MAX_PER_ALARM}번 다 미뤘어요. 넥스티가 바로 연결할게요.",
             onAutoAnswer = { answered = true },
             onDismiss = { pressedLevel ->
                 // 받지 않고 끔: 끄기도 반응이라 누른 순간의 단계를 보고 (11/27 서버). null은 반응 없이 저절로 꺼졌을 때만
@@ -166,6 +171,7 @@ private fun MorningIncomingScreen(
     alarmLabel: String = "오전 6:00",
     snoozeLeft: Int = SnoozeCount.MAX_PER_ALARM,
     autoAnswer: Boolean = false,
+    autoAnswerText: String = "",
     onAutoAnswer: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -292,7 +298,7 @@ private fun MorningIncomingScreen(
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             FitText(
-                if (autoAnswer) "이 알람은 ${SnoozeCount.MAX_PER_ALARM}번 다 미뤘어요. 넥스티가 바로 연결할게요."
+                if (autoAnswer) autoAnswerText
                 else if (level >= AlarmSoundPlayer.WAKE_MAX_LEVEL) "알람 소리 최대"
                 else "알람 소리 $level/${AlarmSoundPlayer.WAKE_MAX_LEVEL} · 받지 않으면 ${countdown}초 뒤 커져요.",
                 color = RespecColors.TextSub,

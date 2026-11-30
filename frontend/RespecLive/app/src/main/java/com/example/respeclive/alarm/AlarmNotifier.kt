@@ -52,10 +52,10 @@ object AlarmNotifier {
 
     /** 전체 화면 알림. 화면이 꺼져 있거나 잠금 상태면 앱 화면이 바로 열리고, 사용 중이면 상단 알림으로 표시됨 */
     @SuppressLint("MissingPermission")
-    fun show(context: Context, id: Int, type: String, label: String) {
+    fun show(context: Context, id: Int, type: String, label: String, redial: Boolean = false) {
         ensureChannel(context)
 
-        val launch = launchIntent(context, id, type, label)
+        val launch = launchIntent(context, id, type, label, redial)
         val pi = PendingIntent.getActivity(
             context, id, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -94,12 +94,13 @@ object AlarmNotifier {
         context.startActivity(launchIntent(context, id, type, label))
     }
 
-    internal fun launchIntent(context: Context, id: Int, type: String, label: String) =
+    internal fun launchIntent(context: Context, id: Int, type: String, label: String, redial: Boolean = false) =
         Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(AlarmExtras.FROM_ALARM, true)
             putExtra(AlarmExtras.ID, id)
             putExtra(AlarmExtras.TYPE, type)
             putExtra(AlarmExtras.LABEL, label)
+            putExtra(AlarmExtras.REDIAL, redial)
         }
 }

@@ -16,6 +16,7 @@ object AlarmExtras {
     const val TYPE = "alarm_type"
     const val LABEL = "alarm_label"
     const val FROM_ALARM = "from_alarm"
+    const val REDIAL = "redial"         // 바로 끊은 뒤 서버가 예약한 다시 걸기로 울림 (받기 없이 연결)
 }
 
 /** 알람으로 앱이 열렸을 때 화면 이동 요청 (token은 매번 달라서 같은 알람이 다시 와도 새 요청으로 인식) */
@@ -23,12 +24,14 @@ data class AlarmLaunch(
     val route: String,
     val label: String,
     val alarmId: Int = -1,
+    val redial: Boolean = false,
     val token: Long = System.nanoTime()
 )
 
 object AlarmScheduler {
     private const val TEST_ID = 9999
     private const val SNOOZE_REQUEST_BASE = 100_000   // 스누즈는 정규 알람과 다른 요청 코드 (서로 덮어쓰지 않게)
+    private const val REDIAL_REQUEST_BASE = 200_000   // 다시 걸기도 따로 (미루기 예약을 덮어쓰지 않게)
     const val SNOOZE_MINUTES = 5
 
     /**
@@ -84,11 +87,24 @@ object AlarmScheduler {
         setAlarm(context, SNOOZE_REQUEST_BASE + alarmId.coerceAtLeast(0), alarmId, AlarmType.WAKE, label, triggerMillis)
     }
 
+    /** 바로 끊으면 다시 걸기 (11/30): 서버가 정한 시각에 한 번. 울리면 받기 없이 모닝콜 연결 */
+    fun scheduleRedial(context: Context, alarmId: Int, label: String, triggerMillis: Long) {
+        setAlarm(context, REDIAL_REQUEST_BASE + alarmId.coerceAtLeast(0), alarmId, AlarmType.WAKE, label, triggerMillis, redial = true)
+    }
+
+    fun cancelRedial(context: Context, alarmId: Int) {
+        cancelRequest(context, REDIAL_REQUEST_BASE + alarmId.coerceAtLeast(0))
+    }
+
     fun cancel(context: Context, id: Int) {
         BedtimeReminder.cancelLegacy(context, id)
+        cancelRequest(context, id)
+    }
+
+    private fun cancelRequest(context: Context, requestCode: Int) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = PendingIntent.getBroadcast(
-            context, id, Intent(context, AlarmReceiver::class.java),
+            context, requestCode, Intent(context, AlarmReceiver::class.java),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
         if (pi != null) {
@@ -123,7 +139,9 @@ object AlarmScheduler {
         return parts.joinToString(" ") + " 후에 울려요."
     }
 
-    private fun setAlarm(context: Context, requestCode: Int, id: Int, type: AlarmType, label: String, triggerAt: Long) {
+    private fun setAlarm(
+        context: Context, requestCode: Int, id: Int, type: AlarmType, label: String, triggerAt: Long, redial: Boolean = false
+    ) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
         val fire = PendingIntent.getBroadcast(
@@ -132,6 +150,7 @@ object AlarmScheduler {
                 putExtra(AlarmExtras.ID, id)
                 putExtra(AlarmExtras.TYPE, type.name)
                 putExtra(AlarmExtras.LABEL, label)
+                putExtra(AlarmExtras.REDIAL, redial)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
