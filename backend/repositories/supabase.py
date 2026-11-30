@@ -390,7 +390,8 @@ class SupabaseNightRepository(_Base):
 # ---------- 5. 모닝 세션·단계 ----------
 _SESSION_CHANGES = {"alarm_rang_at", "first_response_at", "planned_total_sec", "wake_checked_at", "wake_success", "session_end_at",
                     "fortune_text", "fortune_style", "fortune_source", "content_option", "applied_intensity", "stretch_area",
-                    "snoozed_until", "reported_bedtime", "auto_connected", "flow_completed_at"}
+                    "snoozed_until", "reported_bedtime", "auto_connected", "flow_completed_at",
+                    "answer_count", "quick_hangup_count", "last_call_end_reason", "redial_status", "redial_at"}
 
 
 class SupabaseSessionRepository(_Base):
@@ -577,6 +578,28 @@ class SupabasePersonalizationRepository(_Base):
         q = (self._select("rs_strategy_log").eq("user_id", user_id).eq("session_date", session_date.isoformat())
              .order("created_at").limit(1))
         return _model(StrategyLog, _first(self._run(q)))
+
+    def get_session_strategy_log(self, user_id, session_id):
+        """그 세션에 가장 먼저 만든 전략 로그(대화 길이 밴딧은 세션마다 로그 1개)."""
+        if not _is_uuid(session_id):
+            return None
+        q = (self._select("rs_strategy_log").eq("user_id", user_id).eq("session_id", session_id)
+             .order("created_at").limit(1))
+        return _model(StrategyLog, _first(self._run(q)))
+
+    def list_unrewarded_logs(self, user_id, since, until):
+        """보상도 제외 사유도 없는 로그(세션이 있는 것만), 날짜 순."""
+        def query():
+            return (self._select("rs_strategy_log").eq("user_id", user_id).not_.is_("session_id", "null")
+                    .is_("reward", "null").is_("excluded_reason", "null")
+                    .gte("session_date", since.isoformat()).lte("session_date", until.isoformat())
+                    .order("session_date").order("created_at").order("log_id"))
+        return _models(StrategyLog, self._run_all(query))
+
+    def exclude_strategy_log(self, log_id, reason):
+        """학습에서 뺀 이유를 남긴다. 이유가 있는 로그는 보상을 다시 매기지 않는다."""
+        if _is_uuid(log_id):
+            self._run(self.db.table("rs_strategy_log").update({"excluded_reason": reason}).eq("log_id", log_id))
 
     def set_reward(self, log_id, reward):
         if _is_uuid(log_id):
