@@ -380,7 +380,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 ### 9-3. Backend-DB (12/1 완료, `18_length_redial.sql` 본개발 DB 적용, 정의서 11-30판)
 | # | 항목 | 상태 | 반영 내용 |
 |---|---|---|---|
-| 1 | 세션 칸 | ✅ | `answer_count`, `quick_hangup_count`(기본 0), `last_call_end_reason`(USER/ERROR/INTERRUPTED, **DONE 추가 필요 12/1**), `redial_status`(SCHEDULED/CONNECTED/CANCELED)·`redial_at` — 둘은 함께 있거나 함께 비어야 함(CHECK). **대화 길이·탐색 여부 칸은 없음**(11장 ⑤) |
+| 1 | 세션 칸 | ✅ | `answer_count`, `quick_hangup_count`(기본 0), `last_call_end_reason`(USER/ERROR/INTERRUPTED/DONE — DONE은 12/1 `19_end_reason_done.sql`, 정의서 12-01판), `redial_status`(SCHEDULED/CONNECTED/CANCELED)·`redial_at` — 둘은 함께 있거나 함께 비어야 함(CHECK). **대화 길이·탐색 여부 칸은 없음**(11장 ⑤, 전략 로그로 대신하기로 12/1 확정) |
 | 2 | 설정 칸 | ✅ | `redial_enabled`(기본 TRUE), `redial_mode`(기본 OFF), `redial_mode_changed_at`, `redial_off_notice_tries`. `auto_intensity`는 "사용 안 함, 발표 뒤 삭제" 설명만 |
 | 3 | `rs_strategy_log` | ✅ | `excluded_reason` text 추가. 보상 0.5는 원래 됨, 길이는 `strategy_id` |
 | 4 | `rs_bandit_state` | ✅ | 키 CHECK에 `length:user:{id}` 허용, 옛 `user:{id}` 행 그대로 |
@@ -422,7 +422,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 | ② | 대답 기준 | 2글자 이상 | — | **결정: AI 기준(1자 이상, 연속 발화 1번)**, 반영 완료 |
 | ③ | 대답 횟수 범위 | 언급 없음 | — | **결정: AI 기준(브리핑 통화만)**, `call-end`에 `call` 필수로 반영 완료 — 앱이 보내야 함 |
 | ④ | 밴딧 상태 키 | `user:{id}` 유지 + 옛 행 보존 | 같은 키면 옛 행이 덮어써짐 | **결정(11/30): 새 키 `length:user:{id}`**. 서버 반영 완료, DB CHECK 수정 필요(서버보다 먼저 배포). 옛 `user:{id}` 행은 그대로 보존 |
-| ⑤ | 세션에 길이·탐색 여부 | 저장 | DB·서버 모두 칸 없음. 전략 로그에 `session_id`·`strategy_id`(길이)·`explored`가 이미 세션마다 1행 | 제안: 세션 칸은 만들지 않고 전략 로그로 대신(중복 저장 안 함). 팀 확인 |
+| ⑤ | 세션에 길이·탐색 여부 | 저장 | DB·서버 모두 칸 없음. 전략 로그에 `session_id`·`strategy_id`(길이)·`explored`가 이미 세션마다 1행 | ✅ 12/1 확정: 세션 칸은 만들지 않고 전략 로그로 대신(중복 저장 안 함) |
 | ⑥ | 제외 사유 로그 | `rs_strategy_log`에 칸 | `excluded_reason` 칸·`exclude_strategy_log` | 완료(12/1 DB 반영) |
 | ⑦ | app_config 상수 | DB `app_config` | `codes.py` 상수 | DB에 만들지 않기로(12/1 찬미). `codes.py` 그대로 |
 | ⑧ | 다시 걸기 모드 상태 중 "켜기 대기" 시점 | — | `PENDING_ON`에는 `redial_mode_changed_at`을 안 찍음(켜진 시점부터 잠금) | 그대로 두되 정의서에 명시 |
@@ -434,7 +434,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 **12/1**
 - [x] (service) feat/ai 병합 → `ai_gateway` 이름 맞추기
 - [x] (service) `decide_strategy`를 `LengthBandit`·`important_day`로
-- [ ] (팀) 세션에 길이·탐색 여부 칸 대신 전략 로그로 할지 확인(11장 ⑤)
+- [x] (팀) 세션에 길이·탐색 여부 칸 대신 전략 로그로 대신(11장 ⑤, 12/1 찬미님 확인)
 - [x] (service) `learn_strategy`를 `length_outcome`으로, 제외 사유 저장
 - [x] (팀) 11장 ①~③ 결정(AI 기준)
 - [x] (팀) 11장 ④ 밴딧 상태 키 = `length:user:{id}`
@@ -443,7 +443,8 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 - [x] (db) 세션 칸, 설정 칸, `rs_strategy_log.excluded_reason`, 저장소 함수 3개, `supabase.py` 반영(12/1, 병합 ce76a9e)
 - [ ] (service) 병합본 push → Render 배포, `PERSONALIZATION_MODE=bandit` 확인
 - [x] (app) `call-end` 전송(종료 이유 + 통화 종류 `call` + transcript), 다시 걸기 예약·취소·토글(8ab81ad)
-- [ ] 정상 종료 `DONE`(12/1): 서버 반영 완료 → DB CHECK에 'DONE' 추가 → 서버 배포 → 앱이 순서대로 넘어갈 때 DONE 전송 (이 순서)
+- [x] 정상 종료 `DONE`(12/1): 서버 반영 → DB CHECK에 'DONE' 추가(`19_end_reason_done.sql`, 본개발 DB 적용) → 서버 배포
+- [ ] (app) 순서대로 넘어갈 때 `reportCallEnd("DONE")` 전송(MorningChatScreen.kt 브리핑·포춘·코칭 3곳)
 
 **12/2**
 - [ ] (app) `redial_at` 로컬 알람·`redial: true` 자동 연결, `/redial/cancel`, 다시 걸기 토글

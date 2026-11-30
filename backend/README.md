@@ -180,7 +180,7 @@ DB에 `rs_morning_session.snooze_count`, `wake_checked_at` 컬럼이 필요하�
   굿나잇콜 입력 AI `NightInput.rewake_notice`(ON/OFF), 안내 확인은 AI `rewake.rewake_announced`.
 - **다시 걸기**: `ON`이고 바로 끊으면 5분 뒤 알람마다 1회(`redial_status` SCHEDULED → CONNECTED / CANCELED). 다시 건 통화는 브리핑 입력 AI `BriefingInput.rewake`
   (첫마디 "방금 끊으셨죠?"), 기상 볼륨 학습 제외, 같은 세션이라 포춘까지 마치면 그 세션의 기상 성공.
-- DB 칸 요청(backend-db): `rs_morning_session.last_call_end_reason` CHECK에 `'DONE'` 추가(12/1), `rs_morning_session.answer_count`·`quick_hangup_count`·`last_call_end_reason`·`redial_status`·`redial_at`,
+- DB 칸(backend-db, 18·19번 반영 완료): `rs_morning_session.last_call_end_reason` CHECK에 `'DONE'`(12/1 `19_end_reason_done.sql`), `rs_morning_session.answer_count`·`quick_hangup_count`·`last_call_end_reason`·`redial_status`·`redial_at`,
   `rs_user_setting.redial_enabled`·`redial_mode`·`redial_mode_changed_at`·`redial_off_notice_tries`, `rs_strategy_log.excluded_reason`(text), **`rs_bandit_state` 키 CHECK에 `'length:user:' || user_id` 추가(서버 배포 전에)**, 저장소 함수 `get_session_strategy_log`·`list_unrewarded_logs`(보상·제외 사유 둘 다 없는 것)·`exclude_strategy_log`.
 
 ## 정의서에서 정하지 않아 기본안으로 구현한 것 (팀 확인 필요)
