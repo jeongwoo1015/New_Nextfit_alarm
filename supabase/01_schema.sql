@@ -61,7 +61,7 @@ create table if not exists rs_user_setting (
   personality          varchar(20) not null default 'KIND'
                        check (personality in ('KIND', 'FRIENDLY', 'STRICT', 'CHEERFUL')),
   intensity            smallint not null default 2 check (intensity between 1 and 3),   -- 깨우는 말의 강도 1 약 / 2 중 / 3 강
-  auto_intensity       boolean not null default true,     -- 잘 못 일어나는 날이 이어지면 강도를 자동으로 올림
+  auto_intensity       boolean not null default true,     -- 사용하지 않음(11/30부터 말 강도는 설정값 고정). 발표 뒤 삭제 예정
   english_level        varchar(20) not null default 'BEGINNER'
                        check (english_level in ('BEGINNER', 'INTERMEDIATE')),
   wake_max_start_level smallint check (wake_max_start_level between 1 and 5),   -- 앞으로 이 단계보다 세게 시작하지 않음 (비우면 제한 없음)
@@ -75,6 +75,12 @@ create table if not exists rs_user_setting (
   theme                varchar(10) not null default 'AUTO'   -- AUTO = 해가 떠 있으면 라이트, 지면 다크
                        constraint rs_setting_theme check (theme in ('LIGHT', 'DARK', 'AUTO')),
   app_language         varchar(10) not null default 'ko',
+  redial_enabled          boolean not null default true,      -- 다시 걸기 사용(설정에서 끄면 FALSE, 항상 꺼짐)
+  redial_mode             varchar(10) not null default 'OFF'  -- OFF / PENDING_ON(굿나잇콜 안내 대기) / ON
+                          constraint rs_setting_redial_mode check (redial_mode in ('OFF', 'PENDING_ON', 'ON')),
+  redial_mode_changed_at  timestamptz,                        -- 마지막으로 켜거나 끈 시각(그 뒤 받은 세션 3개 동안 유지)
+  redial_off_notice_tries smallint                            -- 해제 안내 대기 중이면 시도한 횟수(0부터), 아니면 NULL
+                          constraint rs_setting_redial_notice check (redial_off_notice_tries >= 0),
   updated_at           timestamptz not null default now()
 );
 
@@ -331,7 +337,16 @@ create table if not exists rs_morning_session (
   reported_bedtime   timestamptz,                       -- 모닝콜에서 말한 어젯밤 잠든 시각 (리포트 취침 시각을 덮어씀)
   auto_connected     boolean not null default false,    -- 3번 미룬 뒤 자동 연결로 시작 (기상 볼륨 학습 제외)
   flow_completed_at  timestamptz,                       -- 포춘까지 모든 구성을 마친 시각 (리포트 기상 성공 기준)
+  answer_count         smallint constraint rs_session_answer_count check (answer_count >= 0),  -- 브리핑 통화에서 대답한 횟수(대화 길이 준수 확인)
+  quick_hangup_count   smallint not null default 0           -- 바로 끊음 횟수(첫 질문에 대답하기 전에 사용자가 직접 끊음)
+                       constraint rs_session_quick_hangup check (quick_hangup_count >= 0),
+  last_call_end_reason varchar(15)                           -- 마지막 통화 종료 이유: USER / ERROR / INTERRUPTED(전화 수신 등)
+                       constraint rs_session_end_reason check (last_call_end_reason in ('USER', 'ERROR', 'INTERRUPTED')),
+  redial_status        varchar(10)                           -- 다시 걸기: SCHEDULED / CONNECTED / CANCELED (NULL = 안 함)
+                       constraint rs_session_redial_status check (redial_status in ('SCHEDULED', 'CONNECTED', 'CANCELED')),
+  redial_at            timestamptz,                          -- 다시 걸 시각(바로 끊은 뒤 5분)
   unique (alarm_id, session_date),
+  constraint rs_session_redial_time check ((redial_status is null) = (redial_at is null)),
   constraint rs_session_type_fields check (
     (morning_call_type = 'ROUTINE' and template_id is not null and content_type is null)
     or
@@ -765,6 +780,7 @@ create table if not exists rs_strategy_log (
   prompt_version  varchar(30),
   reward          numeric(6, 5) check (reward is null or reward between 0 and 1),
   error           text,
+  excluded_reason       text,   -- 학습에서 뺀 이유(대답 횟수가 계획 질문 수 ±1을 벗어남 등). 있으면 보상을 다시 매기지 않음
   created_at      timestamptz not null default now()
 );
 create index if not exists idx_strategy_log_user_date on rs_strategy_log (user_id, session_date desc);
@@ -780,7 +796,8 @@ create table if not exists rs_bandit_state (
   updated_at  timestamptz not null default now(),
   constraint rs_bandit_state_key check (
     (state_key in ('global', 'wake:global') and user_id is null)
-    or (user_id is not null and state_key in ('user:' || user_id::text, 'wake:user:' || user_id::text))
+    or (user_id is not null and state_key in ('user:' || user_id::text, 'wake:user:' || user_id::text,
+                                           'length:user:' || user_id::text))
   )
 );
 
