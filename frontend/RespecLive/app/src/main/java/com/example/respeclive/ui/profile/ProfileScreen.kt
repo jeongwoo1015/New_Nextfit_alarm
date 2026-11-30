@@ -36,13 +36,11 @@ import com.example.respeclive.ui.onboarding.GENRES
 import com.example.respeclive.ui.onboarding.GENRE_HELP
 import com.example.respeclive.ui.onboarding.GenrePreview
 import com.example.respeclive.ui.onboarding.InputField
-import com.example.respeclive.ui.onboarding.AUTO_INTENSITY_DESC
 import com.example.respeclive.ui.onboarding.DEFAULT_ENGLISH_LEVEL
 import com.example.respeclive.ui.onboarding.DEFAULT_INTENSITY
 import com.example.respeclive.ui.onboarding.DEFAULT_PERSONALITY
 import com.example.respeclive.ui.onboarding.ENGLISH_LEVELS
 import com.example.respeclive.ui.onboarding.INTENSITIES
-import com.example.respeclive.ui.onboarding.ToggleRow
 import com.example.respeclive.ui.onboarding.PERSONALITIES
 import com.example.respeclive.ui.onboarding.TONES
 import com.example.respeclive.ui.onboarding.VOICES
@@ -59,7 +57,6 @@ private const val FIELD_BIRTH = "birth_date"
 private const val FIELD_TONE = "tone"
 private const val FIELD_PERSONALITY = "personality"
 private const val FIELD_INTENSITY = "intensity"
-private const val FIELD_AUTO_INTENSITY = "auto_intensity"
 private const val FIELD_ENGLISH_LEVEL = "english_level"
 private const val FIELD_VOICE = "voice_type"
 private const val FIELD_THEME = "theme"
@@ -102,11 +99,10 @@ fun ProfileScreen() {
         }
     }
 
-    // 서버가 돌려준 값으로 화면을 바꿈. 실패하면 false. 강도는 숫자, 자동 강도 올리기는 참·거짓으로 보냄
+    // 서버가 돌려준 값으로 화면을 바꿈. 실패하면 false. 강도는 숫자로 보냄
     suspend fun save(key: String, value: String): Boolean {
         val body = when (key) {
             FIELD_INTENSITY -> JSONObject().put(key, value.toInt())
-            FIELD_AUTO_INTENSITY -> JSONObject().put(key, value.toBoolean())
             else -> JSONObject().put(key, value)
         }
         return if (key in USER_FIELDS) RespecApi.updateUser(body)?.also { user = it } != null
@@ -120,7 +116,6 @@ fun ProfileScreen() {
             val tone = shownSetting.optString(FIELD_TONE)
             val personality = shownSetting.optString(FIELD_PERSONALITY).ifBlank { DEFAULT_PERSONALITY }
             val intensity = shownSetting.optInt(FIELD_INTENSITY, DEFAULT_INTENSITY).toString()
-            val autoIntensity = shownSetting.optBoolean(FIELD_AUTO_INTENSITY, true)
             val englishLevel = shownSetting.optString(FIELD_ENGLISH_LEVEL).ifBlank { DEFAULT_ENGLISH_LEVEL }
             Column(
                 Modifier
@@ -150,17 +145,6 @@ fun ProfileScreen() {
                     }
                     InfoRow("강도", labelOf(INTENSITIES, intensity)) {
                         editing = EditField(FIELD_INTENSITY, "강도", intensity, INTENSITIES)
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = RespecColors.CardBorder)
-                    // 누르면 바로 저장 (실패하면 알림)
-                    Box(Modifier.padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
-                        ToggleRow("자동 강도 올리기", AUTO_INTENSITY_DESC, autoIntensity) { on ->
-                            scope.launch {
-                                if (!save(FIELD_AUTO_INTENSITY, on.toString())) {
-                                    Toast.makeText(context, ApiClient.lastError ?: "저장하지 못했어요.", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
                     }
                     InfoRow("목소리", labelOf(VOICES, voice)) { editing = EditField(FIELD_VOICE, "목소리", voice, VOICES) }
                     InfoRow("음악 장르", labelOf(GENRES, genre)) { editing = EditField("music_genre", "음악 장르", genre, GENRES) }

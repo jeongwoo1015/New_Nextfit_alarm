@@ -67,7 +67,7 @@ object RespecApi {
     }
 
     /**
-     * 설정 수정 (user_call_name, tone, personality, intensity, auto_intensity, english_level, voice_type, music_genre, theme 중
+     * 설정 수정 (user_call_name, tone, personality, intensity, english_level, voice_type, music_genre, theme 중
      * 보낸 항목만) → SettingOut
      */
     suspend fun updateSetting(changes: JSONObject): JSONObject? {

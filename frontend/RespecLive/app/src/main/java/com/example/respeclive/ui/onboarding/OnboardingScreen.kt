@@ -87,8 +87,6 @@ internal const val DEFAULT_PERSONALITY = "KIND"
 internal const val DEFAULT_INTENSITY = 2
 internal const val DEFAULT_ENGLISH_LEVEL = "BEGINNER"
 
-/** 자동 강도 올리기 설명 (온보딩·내 정보) */
-internal const val AUTO_INTENSITY_DESC = "잘 일어나지 못한 날이 이어지면 깨우는 강도를 알아서 한 단계씩 올려요."
 internal val VOICES = listOf(Choice("FEMALE", "여성 목소리"), Choice("MALE", "남성 목소리"), Choice("NEUTRAL", "중성적인 목소리"))
 internal val GENRES = listOf(
     Choice("POP", "팝"), Choice("JAZZ", "재즈"), Choice("CLASSIC", "클래식"), Choice("DANCE", "댄스"), Choice("ACOUSTIC", "어쿠스틱")
@@ -158,7 +156,6 @@ fun OnboardingScreen(onDone: () -> Unit) {
     var tone by rememberSaveable { mutableStateOf("FORMAL") }
     var personality by rememberSaveable { mutableStateOf(DEFAULT_PERSONALITY) }
     var intensity by rememberSaveable { mutableStateOf(DEFAULT_INTENSITY.toString()) }
-    var autoIntensity by rememberSaveable { mutableStateOf(true) }
     var voice by rememberSaveable { mutableStateOf("FEMALE") }
     var genre by rememberSaveable { mutableStateOf("POP") }
     // 3단계
@@ -184,7 +181,6 @@ fun OnboardingScreen(onDone: () -> Unit) {
             .put("tone", tone)
             .put("personality", personality)
             .put("intensity", intensity.toInt())
-            .put("auto_intensity", autoIntensity)
             .put("english_level", englishLevel)
             .put("voice_type", voice)
             .put("music_genre", genre)
@@ -235,13 +231,13 @@ fun OnboardingScreen(onDone: () -> Unit) {
                 0 -> BasicInfoStep(name, { name = it }, birth, { birth = it }, gender, { gender = it })
                 1 -> PersonaStep(
                     callName, { callName = it }, tone, { tone = it }, personality, { personality = it },
-                    intensity, { intensity = it }, autoIntensity, { autoIntensity = it },
+                    intensity, { intensity = it },
                     voice, { voice = it }, genre, { genre = it }
                 )
                 2 -> ContentStep(contentType, { contentType = it }, englishLevel, { englishLevel = it })
                 else -> SummaryStep(
                     callName = callName, tone = tone, personality = personality, intensity = intensity,
-                    autoIntensity = autoIntensity, voice = voice, genre = genre,
+                    voice = voice, genre = genre,
                     contentType = contentType, englishLevel = englishLevel,
                     error = submitError,
                     onEdit = { step = it }
@@ -520,7 +516,6 @@ private fun PersonaStep(
     tone: String, onTone: (String) -> Unit,
     personality: String, onPersonality: (String) -> Unit,
     intensity: String, onIntensity: (String) -> Unit,
-    autoIntensity: Boolean, onAutoIntensity: (Boolean) -> Unit,
     voice: String, onVoice: (String) -> Unit,
     genre: String, onGenre: (String) -> Unit
 ) {
@@ -539,7 +534,6 @@ private fun PersonaStep(
         SectionCard("깨우는 스타일") {
             Field("성격") { ChipRow(PERSONALITIES, personality, onPersonality) }
             Field("강도", "깨울 때 얼마나 단호하게 말할지 정해요.") { ChipRow(INTENSITIES, intensity, onIntensity) }
-            ToggleRow("자동 강도 올리기", AUTO_INTENSITY_DESC, autoIntensity, onAutoIntensity)
 
             val shape = RoundedCornerShape(18.dp)
             Row(
@@ -912,7 +906,7 @@ private fun ContentStep(
 
 @Composable
 private fun SummaryStep(
-    callName: String, tone: String, personality: String, intensity: String, autoIntensity: Boolean,
+    callName: String, tone: String, personality: String, intensity: String,
     voice: String, genre: String,
     contentType: String?, englishLevel: String,
     error: String?,
@@ -933,8 +927,7 @@ private fun SummaryStep(
             SummaryRow(Icons.Filled.PersonOutline, "호칭", callName) { onEdit(1) }
             SummaryRow(
                 Icons.Filled.ChatBubbleOutline, "성격",
-                "${labelOf(PERSONALITIES, personality)} · ${labelOf(INTENSITIES, intensity)}" +
-                    if (autoIntensity) " · 자동 강도 올리기" else "",
+                "${labelOf(PERSONALITIES, personality)} · ${labelOf(INTENSITIES, intensity)}",
                 badge = labelOf(TONES, tone)
             ) { onEdit(1) }
             SummaryRow(Icons.Filled.GraphicEq, "목소리", labelOf(VOICES, voice)) { onEdit(1) }
