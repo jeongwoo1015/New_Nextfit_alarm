@@ -13,7 +13,7 @@ from backend.clients.ai_gateway import (AIGateway, BriefingContext, CalendarEven
                                         Fortune, LiveToken, Persona, night_view, persona_of)
 from backend.clients.weather import NoWeather, WeatherClient
 from backend.core.errors import AppError, Conflict, NotFound, ValidationFailed
-from backend.domain import codes
+from backend.domain import codes, redial_rules
 from backend.core.timeutil import KST, now_kst, to_kst, today_kst
 from backend.domain.models import MorningSession, Progress, SessionStep, StepPlan
 from backend.domain.routine_rules import build_routine
@@ -21,6 +21,7 @@ from backend.domain.session_rules import (content_duration_sec, content_steps, j
                                           resolve_snapshot, routine_steps)
 from backend.domain.step_rules import apply_verdict, check_today_duration, mark, pending_steps, progress, today_total
 from backend.repositories.registry import Repositories
+from backend.services.redial_service import RedialService
 from backend.services.wake_service import WakeService
 
 log = logging.getLogger(__name__)
@@ -60,15 +61,16 @@ def fortune_based_on(source: str | None, night) -> str:
     if (night.voice_text or "").strip():
         return "ONE_LINER"
     return "DIARY" if (night.diary_text or "").strip() else ""
+
+
 def bandit_key(user_id: str) -> str:
-    """코칭 강도 학습 상태 키 (AI B27, 11/25): 사용자별로 학습한다. 예전 합산 키 'global'은 읽지 않는다.
-    기상 볼륨은 'wake:user:{id}'로 따로 저장한다(wake_service)."""
-    return f"user:{user_id}"
+    """대화 길이 밴딧 학습 상태 키 (11/30): 사용자별 'length:user:{id}'. 옛 코칭 강도 상태 'user:{id}'는 읽지도 쓰지도 않고
+    발표 분석용으로 그대로 남긴다(같은 키에 저장하면 덮어써지므로 키를 나눴다). 기상 볼륨은 'wake:user:{id}'(wake_service)."""
+    return f"length:user:{user_id}"
 
 
 STRATEGY_CATCH_UP_DAYS = 7      # 지난 며칠의 보상을 다음 알람 때 매기는지
 RECENT_DAYS = 7
-INTENSITY_DAYS = 14             # 자동 강도: 지난 알람 결과를 이만큼 본다 (AI 규칙은 최근 3번 단위, 그날 쓴 강도를 따라감)
 
 # 같은 세션의 포춘을 백그라운드와 토큰 요청이 동시에 만들지 않게 (서버 프로세스 하나 기준, 문장은 세션에 한 번만 저장)
 _fortune_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
@@ -90,6 +92,13 @@ class SnoozeResult:
 
 
 @dataclass(frozen=True)
+class CallEndResult:
+    session: MorningSession
+    quick_hangup: bool               # 이번 통화가 바로 끊음인가
+    redial_at: datetime | None       # 다시 걸 시각 (다시 걸기를 예약했을 때만)
+
+
+@dataclass(frozen=True)
 class SessionView:
     session: MorningSession
     steps: list[SessionStep]
@@ -107,10 +116,13 @@ class MorningService:
         self.r, self.ai, self.clock, self.mode = repos, ai, clock, mode
         self.weather = weather or NoWeather()
         self.wake = WakeService(repos, ai, clock)
+        self.redial = RedialService(repos, ai, clock)
 
     # ---------- 세션 ----------
-    def start(self, user_id: str, alarm_id: str) -> SessionView:
-        """알람이 울릴 때. 오늘 이 알람의 세션이 있으면 그대로(재연결), 없으면 그날 값으로 스냅샷을 만든다."""
+    def start(self, user_id: str, alarm_id: str, redial: bool = False) -> SessionView:
+        """알람이 울릴 때. 오늘 이 알람의 세션이 있으면 그대로(재연결), 없으면 그날 값으로 스냅샷을 만든다.
+        redial = 바로 끊은 뒤 예약한 다시 걸기로 울림(11/30). 그 밖의 시작은 오늘 예약해 둔 다시 걸기를 취소한다
+        (다른 알람이 먼저 울렸거나 사용자가 직접 모닝콜을 시작함 → 그 알람의 1회는 쓴 것으로 본다)."""
         alarm = self.r.alarms.get_alarm(user_id, alarm_id)
         if not alarm:
             raise NotFound("알람을 찾을 수 없어요", "ALARM_NOT_FOUND")
@@ -127,6 +139,9 @@ class MorningService:
             changes["applied_intensity"] = level
         if not s.auto_connected and s.snooze_count >= codes.SNOOZE_MAX_PER_ALARM:
             changes["auto_connected"] = True      # 3번 다 미룬 알람이 다시 울림 = 앱이 모닝콜을 자동 연결한다(11/26, 볼륨 학습 제외)
+        if redial and s.redial_status == "SCHEDULED":
+            changes["redial_status"] = "CONNECTED"
+        self._cancel_redials(user_id, today, keep=s.session_id if redial else None)
         if changes:
             s = self.r.sessions.update_session(user_id, s.session_id, changes)
         self.wake.on_session_start(user_id, s)
@@ -136,18 +151,54 @@ class MorningService:
                        stretch_routines=self._stretch_routine_view(s, v.steps))
 
     def _today_intensity(self, user_id: str, s: MorningSession) -> int | None:
-        """그날 깨우는 말 강도 = 설정 강도 + 자동 강도 올리기(지난 알람 결과). 계산에 실패해도 알람은 이어진다(설정 강도)."""
+        """그날 깨우는 말 강도 = 사용자 설정값 그대로 (11/30: 자동 올리기·당일 기준 안 폐기, auto_intensity는 읽지 않는다)."""
         st = self.r.users.get_setting(user_id)
-        if not st:
-            return None
-        try:
-            past = self.r.sessions.recent_records(user_id, s.session_date - timedelta(days=INTENSITY_DAYS),
-                                                  s.session_date - timedelta(days=1)).sessions
-            past = sorted(past, key=lambda x: (x.session_date, x.alarm_rang_at.timestamp() if x.alarm_rang_at else 0))
-            return self.ai.today_intensity(st.intensity, past, st.auto_intensity)
-        except Exception as e:   # noqa: BLE001 — 강도는 부가 기능이라 알람 응답을 막지 않는다
-            log.warning("자동 강도 계산 실패 user=%s: %s", user_id, e)
-            return st.intensity
+        return st.intensity if st else None
+
+    def _cancel_redials(self, user_id: str, day, keep: str | None = None) -> None:
+        """오늘 예약만 하고 아직 걸지 않은 다시 걸기를 취소한다(keep 세션 제외)."""
+        for x in self.r.sessions.recent_records(user_id, day, day).sessions:
+            if x.redial_status == "SCHEDULED" and x.session_id != keep:
+                self.r.sessions.update_session(user_id, x.session_id, {"redial_status": "CANCELED"})
+
+    def cancel_redial(self, user_id: str, session_id: str) -> MorningSession:
+        """앱이 다시 걸기 예약을 취소했을 때(사용자가 그 전에 직접 모닝콜을 시작하는 등). 예약 중일 때만 바꾼다."""
+        s = self._session(user_id, session_id)
+        if s.redial_status == "SCHEDULED":
+            s = self.r.sessions.update_session(user_id, session_id, {"redial_status": "CANCELED"})
+        return s
+
+    def call_end(self, user_id: str, session_id: str, reason: str, transcript: list[dict] | None,
+                 call: str = "BRIEFING") -> CallEndResult:
+        """모닝콜 통화 한 번이 끝날 때마다 (11/30). 브리핑 통화(다시 건 통화 포함)만 대답 횟수를 더하고, 첫 질문에 대답하기 전에
+        사용자가 직접 끊었으면 바로 끊음으로 센다(transcript가 없으면 세지 않음, 코칭·포춘 통화는 판정하지 않음 — AI B37).
+        다시 걸기가 켜진 사용자면 5분 뒤 한 번 다시 걸도록 예약한다(알람마다 1회, 다시 건 통화에서 또 끊으면 그날은 끝).
+        끝나면 다시 걸기 모드를 다시 본다."""
+        if reason not in codes.CALL_END_REASONS:
+            raise ValidationFailed(f"reason은 {'/'.join(codes.CALL_END_REASONS)} 중 하나예요")
+        if call not in codes.CALL_KINDS:
+            raise ValidationFailed(f"call은 {'/'.join(codes.CALL_KINDS)} 중 하나예요")
+        s = self._session(user_id, session_id)
+        judged = None
+        if transcript is not None and call == "BRIEFING":
+            try:
+                judged = self.ai.judge_call(transcript)
+            except Exception as e:   # noqa: BLE001 — 판정을 못 하면 바로 끊음으로 세지 않는다
+                log.warning("통화 대답 판정 실패 user=%s session=%s: %s", user_id, session_id, e)
+        quick = redial_rules.is_quick_hangup(reason, judged)
+        changes: dict = {"last_call_end_reason": reason}
+        if judged is not None:
+            changes["answer_count"] = (s.answer_count or 0) + judged.answer_count
+        if quick:
+            changes["quick_hangup_count"] = s.quick_hangup_count + 1
+        redial_at = None
+        st = self.r.users.get_setting(user_id)
+        if quick and s.redial_status is None and st and st.redial_enabled and st.redial_mode == "ON":
+            redial_at = to_kst(self.clock()).replace(microsecond=0) + timedelta(minutes=codes.REDIAL_AFTER_MIN)
+            changes.update(redial_status="SCHEDULED", redial_at=redial_at)
+        s = self.r.sessions.update_session(user_id, session_id, changes)
+        self.redial.update_mode(user_id)
+        return CallEndResult(s, quick, redial_at)
 
     def _plan(self, s: MorningSession, steps: list[SessionStep], night, at_start: bool = False) -> tuple[str, ...]:
         """모닝콜 순서표. 한마디는 녹음이 있을 때, 코칭은 건너뛰는 날이 아닐 때.
@@ -265,13 +316,20 @@ class MorningService:
         return self.view(user_id, session_id)
 
     def end(self, user_id: str, session_id: str) -> SessionView:
-        """세션 종료. 확인 멘트를 끝내지 못한 채 끝나면 기상 실패로 남는다(WAKE_SUCCESS 기본값 FALSE)."""
+        """세션 종료. 확인 멘트를 끝내지 못한 채 끝나면 기상 실패로 남는다(WAKE_SUCCESS 기본값 FALSE).
+        미루기·다시 걸기로 이 알람이 다시 울릴 예정이면 대화 길이 보상은 그 뒤에 매긴다(한 알람 = 한 세션, 11/30).
+        다시 울린 통화가 끝나 다시 부르면 그때 매긴다(보상은 세션마다 한 번)."""
         s = self._session(user_id, session_id)
         if s.session_end_at is None:
             s = self.r.sessions.update_session(user_id, session_id, {"session_end_at": to_kst(self.clock())})
             self.wake.finish(user_id, s)         # 기상 볼륨: 확인 응답 여부 기록 (학습은 보고 때 이미 함)
-            self.learn_strategy(user_id, s.session_date, only_session=session_id)
+        if not self._rings_again(s):
+            self.learn_strategy(user_id, session_id)
         return self.view(user_id, session_id)
+
+    def _rings_again(self, s: MorningSession) -> bool:
+        now = to_kst(self.clock())
+        return s.redial_status == "SCHEDULED" or bool(s.snoozed_until and to_kst(s.snoozed_until) > now)
 
     def complete(self, user_id: str, session_id: str) -> SessionView:
         """포춘까지 모닝콜의 모든 구성을 끝까지 마쳤을 때(앱이 알림, 11/26 회의). 리포트 기상 성공은 이 시각이 있는 세션이다.
@@ -292,33 +350,42 @@ class MorningService:
             raise ValidationFailed("잠든 시각이 지금보다 뒤예요", "BEDTIME_INVALID")
         return self.r.sessions.update_session(user_id, session_id, {"reported_bedtime": at})
 
-    # ---------- 코칭 강도 학습 (11/21 보상 = 단계 수행 비율) ----------
-    def learn_strategy(self, user_id: str, day, only_session: str | None = None) -> bool:
-        """그날 전략 로그에 보상을 매기고 Bandit이 고른 날이면 학습한다. 보상이 이미 있으면 다시 하지 않는다.
-        보상은 전략을 정한 세션(로그의 session_id)의 단계로 매긴다. 실패해도 아침 흐름은 이어진다."""
+    # ---------- 대화 길이 학습 (11/30 보상 1 / 0.5 / 0, 학습 단위 = 세션) ----------
+    def learn_strategy(self, user_id: str, session_id: str) -> bool:
+        """세션의 전략 로그에 보상을 매기고 Bandit이 고른 세션이면 학습한다. 보상이 이미 있으면 다시 하지 않는다.
+        보상·준수 확인(대답 횟수)은 AI가 세션 기록으로 정한다. 실패해도 아침 흐름은 이어진다."""
         try:
-            lg = self.r.personalization.get_strategy_log(user_id, day)
-            if not lg or lg.reward is not None or not lg.session_id or (only_session and lg.session_id != only_session):
+            lg = self.r.personalization.get_session_strategy_log(user_id, session_id)
+            if not lg or lg.reward is not None or lg.excluded_reason:
                 return False
-            s = self.r.sessions.get_session(user_id, lg.session_id)
+            s = self.r.sessions.get_session(user_id, session_id)
             if not s:
                 return False
             res = self.ai.learn_strategy(self.r.personalization.get_bandit_state(bandit_key(user_id)), lg, s,
                                          self.r.sessions.list_steps(user_id, s.session_id))
             if res.reward is None:
+                if res.excluded:      # 학습에서 뺀 세션: 사유를 남기고 다시 매기지 않는다
+                    log.info("대화 길이 학습 제외 user=%s session=%s: %s", user_id, session_id, res.excluded)
+                    self.r.personalization.exclude_strategy_log(lg.log_id, res.excluded)
                 return False
             self.r.personalization.set_reward(lg.log_id, res.reward)
             if res.state is not None:
                 self.r.personalization.save_bandit_state(bandit_key(user_id), res.state, user_id)
             return True
         except Exception:
-            log.exception("코칭 강도 학습 실패 user=%s day=%s", user_id, day)
+            log.exception("대화 길이 학습 실패 user=%s session=%s", user_id, session_id)
             return False
 
     def learn_past_strategies(self, user_id: str) -> int:
         """끝내지 못한 지난 세션(앱 종료·통화 중단)의 보상을 다음 알람 때 매긴다 (세션 시작 응답 뒤 백그라운드)."""
         today = today_kst(self.clock())
-        return sum(self.learn_strategy(user_id, today - timedelta(days=n)) for n in range(1, STRATEGY_CATCH_UP_DAYS + 1))
+        try:
+            logs = self.r.personalization.list_unrewarded_logs(user_id, today - timedelta(days=STRATEGY_CATCH_UP_DAYS),
+                                                                today - timedelta(days=1))
+        except Exception:
+            log.exception("지난 전략 로그 읽기 실패 user=%s", user_id)
+            return 0
+        return sum(self.learn_strategy(user_id, lg.session_id) for lg in logs)
 
     def report_wake_volume(self, user_id: str, session_id: str, start_level: int, received_level: int | None) -> dict:
         """앱 보고: 알람이 울리기 시작한 단계와 첫 반응 단계(받기·미루기·끄기를 누른 단계 1~5, 반응 없이 꺼졌으면 None)."""
@@ -349,13 +416,14 @@ class MorningService:
                               program, content_name(s.content_type, s.content_option), s.coaching_skipped, briefing_block,
                               weather, one_liner_follows=bool(night and night.voice_audio_path),
                               plan=self._plan(s, steps, night, at_start=True), already_done=_all_done(steps),
-                              settings=self.wake.today_settings(st, s), snoozes_today=s.snooze_count)   # 11/26 한도는 알람마다: 이 알람의 횟수(AI 칸 이름은 그대로)
+                              settings=self.wake.today_settings(st, s), snoozes_today=s.snooze_count,   # 11/26 한도는 알람마다: 이 알람의 횟수(AI 칸 이름은 그대로)
+                              redial=s.redial_status == "CONNECTED")
         return self.ai.issue_briefing_token(ctx)
 
     def _strategy(self, user_id: str, s: MorningSession, night) -> tuple[str, str]:
-        """오늘의 말하는 방식. 그날 처음 정한 전략을 재연결에서도 다시 쓴다(로그의 strategy로 같은 문장을 만든다).
-        개인화가 실패해도 대화는 기본 방식으로 이어진다."""
-        saved = self.r.personalization.get_strategy_log(user_id, s.session_date)
+        """이 세션의 대화 길이. 세션(알람)에서 처음 정한 전략을 미루기·다시 걸기·재연결에서도 다시 쓴다
+        (11/30 학습 단위 = 세션, 로그의 strategy로 같은 문장을 만든다). 개인화가 실패해도 대화는 기본 방식으로 이어진다."""
+        saved = self.r.personalization.get_session_strategy_log(user_id, s.session_id)
         if saved:
             return self.ai.strategy_blocks(saved.strategy)
         if self.mode == "off":
@@ -365,12 +433,21 @@ class MorningService:
             setting = self.r.users.get_setting(user_id)
             d = self.ai.decide_strategy(user_id, records, s.session_date, night.condition_label if night else None,
                                         setting.personality if setting else None, self.mode,   # AI B17: 성격 값을 넘겨도 된다
-                                        self.r.personalization.get_bandit_state(bandit_key(user_id)))
+                                        self.r.personalization.get_bandit_state(bandit_key(user_id)),
+                                        important_day=self._important_day(user_id, s.session_date))
             self.r.personalization.save_strategy_log(user_id, s.session_id, d.log_row)
             return d.briefing_block, d.coaching_block
         except AppError as e:
             log.warning("개인화 전략 결정 실패 user=%s: %s", user_id, e.message)
             return "", ""
+
+    def _important_day(self, user_id: str, day) -> bool:
+        """그날 기상 볼륨 결정의 중요한 날(AI B37: 같은 값을 넘긴다). 중요한 날은 대화 길이를 탐색하지 않는다."""
+        try:
+            row = self.r.personalization.get_wake_log(user_id, day)
+            return bool(((row or {}).get("prefs") or {}).get("important_day"))
+        except Exception:   # noqa: BLE001 — 모르면 평소처럼(탐색 허용)
+            return False
 
     # ---------- 오늘의 포춘 (CONTRACTS B13, 11/10 결정) ----------
     def prepare_fortune(self, user_id: str, session_id: str) -> MorningSession:

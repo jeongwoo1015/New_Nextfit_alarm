@@ -26,6 +26,11 @@ GLOBAL_KEY = "wake:global"
 CONTEXT = "all"           # 11/26 AI B28: 수면 상황을 나누지 않아 학습 칸은 하나 (ai.personalization.wake_volume.CONTEXT)
 
 
+def _auto(s: MorningSession) -> bool:
+    """받기 없이 자동 연결된 세션: 3번 미룬 뒤(11/26) 또는 바로 끊은 뒤 다시 건 통화(11/30)."""
+    return s.auto_connected or s.redial_status == "CONNECTED"
+
+
 def user_key(user_id: str) -> str:
     return f"wake:user:{user_id}"
 
@@ -141,11 +146,12 @@ class WakeService:
     def report(self, user_id: str, s: MorningSession, start_level: int, received_level: int | None) -> dict:
         """④ 앱 보고: 시작 단계와 첫 반응 단계(받기·미루기·끄기 버튼을 누른 순간의 단계, 반응 없이 꺼졌으면 None).
         그날 처음 보고한 세션만 기록하고(다시 울림·다른 알람은 그대로) 바로 학습한다. 11/26 결정(AI B28): 볼륨은 첫 반응 단계만
-        보므로 확인 질문·미루기·재기상을 기다릴 필요가 없다. 자동 연결로 시작한 세션은 사용자의 반응이 아니라서 기록하지 않는다."""
+        보므로 확인 질문·미루기·재기상을 기다릴 필요가 없다. 자동 연결로 시작한 세션(3번 미룬 뒤, 바로 끊은 뒤 다시 걸기 11/30)은
+        사용자의 반응이 아니라서 기록하지 않는다."""
         row = self.r.personalization.get_wake_log(user_id, s.session_date)
         if row and row.get("start_level") is not None:
             return row
-        if s.auto_connected:
+        if _auto(s):
             raise Conflict("자동 연결로 시작한 모닝콜은 기상 볼륨을 기록하지 않아요", "AUTO_CONNECTED")
         row = self.r.personalization.save_wake_result(user_id, s.session_date, start_level, received_level, None, s.session_id)
         self.learn(user_id, s)
@@ -155,7 +161,7 @@ class WakeService:
         """그날 기록을 한 번만 학습한다(첫 반응 단계, AI B28). 내 기록과 전체 기록을 함께 갱신한다. 자동 연결 세션은 학습하지 않는다."""
         try:
             row = self.r.personalization.get_wake_log(user_id, s.session_date)
-            if (s.auto_connected or not row or row.get("start_level") is None or row.get("session_id") != s.session_id
+            if (_auto(s) or not row or row.get("start_level") is None or row.get("session_id") != s.session_id
                     or row.get("learned_at")):
                 return False
             if not self.r.personalization.mark_wake_learned(user_id, s.session_date):

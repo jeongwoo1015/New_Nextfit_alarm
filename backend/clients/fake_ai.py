@@ -3,6 +3,9 @@ from dataclasses import dataclass, field
 
 import re
 
+from backend.domain import redial_rules
+from backend.domain.codes import CONVERSATION_LENGTHS
+
 from .ai_gateway import (ContentPlan, ContentStep, Fortune, LiveToken, NightContext, NightExtract, RoutineChangeRequest,
                          StrategyDecision, StrategyLearning, WakeDecision, WakeInputs, default_wake_decision,
                          fit_seconds)
@@ -21,13 +24,13 @@ class FakeAIGateway:
     extract: NightExtract = field(default_factory=lambda: NightExtract("DONE", {"ai_summary": "요약", "tomorrow_notes": []}))
     routine: RoutineChangeRequest = field(default_factory=RoutineChangeRequest)
     content: list[ContentStep] = field(default_factory=lambda: list(QUIZ))
-    strategy: dict = field(default_factory=lambda: {"coaching_intensity": "soft", "briefing_length": "normal",
-                                                    "encouragement": "high", "strategy_id": "gentle"})
+    strategy: dict = field(default_factory=lambda: {"conversation_length": "short", "strategy_id": "short"})   # 11/30 대화 길이
     content_option: str = "PERSON"              # 세부를 고르지 않은 알람에 AI가 정해 주는 세부 흉내
     fortune_error: Exception | None = None      # 정하면 compose_fortune이 이 오류를 던진다 (AI 사용 불가 흉내)
-    intensity: int | None = None                # 정하면 자동 강도가 켜진 사용자에게 today_intensity가 이 값을 준다
+    redial_announced: bool | None = None        # 정하면 redial_notice_announced가 이 값 (None이면 서버 기본 규칙)
     calls: list = field(default_factory=list)
     decide_states: dict = field(default_factory=dict)       # 사용자별 decide_strategy가 받은 학습 상태
+    important_days: dict = field(default_factory=dict)      # 사용자별 decide_strategy가 받은 중요한 날 여부
     content_extra: tuple = ()                   # 마지막 compose_content_steps의 (english_level, context)
     fortune_plan: tuple = ()                    # 마지막 포춘 토큰의 순서표
     wake_recommended: int = 1                   # decide_wake_level이 추천하는 시작 단계
@@ -60,8 +63,9 @@ class FakeAIGateway:
         return ContentPlan([ContentStep(s.name, sec, s.response_type, s.script) for s, sec in zip(self.content, secs)],
                            content_option or self.content_option)
 
-    def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state):
+    def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state, important_day=False):
         self.calls.append(("decide", (user_id, today, condition, speech_style, mode, len(records.sessions))))
+        self.important_days[user_id] = important_day
         self.decide_states[user_id] = bandit_state                    # 사용자마다 받은 학습 상태 (B27)
         b, c = self.strategy_blocks(self.strategy)
         row = {"user_id": user_id, "session_date": today.isoformat(), "source": "rule", "mode": mode,
@@ -95,10 +99,6 @@ class FakeAIGateway:
         return tuple(s for s in ("BRIEFING", "ONE_LINER", "COACHING", "FORTUNE")
                      if (s != "ONE_LINER" or has_one_liner) and (s != "COACHING" or coaching))
 
-    def today_intensity(self, base, sessions, auto):
-        self.calls.append(("intensity", (base, len(sessions), auto)))
-        return self.intensity if (self.intensity is not None and auto) else base
-
     def decide_wake_level(self, user_id, session_date, personal, global_, w: WakeInputs, seed):
         """AI decide_start_level의 사용자 우선·상승 보류 규칙만 흉내 낸다 (추천은 wake_recommended 고정)."""
         self.calls.append(("wake_decide", (session_date, w, seed)))
@@ -120,12 +120,29 @@ class FakeAIGateway:
     def wake_raise_announced(self, ai_text, level):
         return bool(re.search(rf"{level}\s*단계", ai_text or "") and re.search("소리|볼륨|알람", ai_text or ""))
 
+    def redial_notice_announced(self, ai_text, kind):
+        self.calls.append(("redial_notice", kind))
+        return redial_rules.notice_said(ai_text, kind) if self.redial_announced is None else self.redial_announced
+
+    def judge_call(self, transcript):
+        return redial_rules.judge_call(transcript)
+
     def learn_strategy(self, bandit_state, log, session, steps):
-        """AI coaching_reward처럼 단계 수행 비율, Bandit이 고른 날만 상태를 바꾼다."""
+        """11/30 대화 길이 밴딧 보상 흉내(AI length_outcome): 포춘까지 못 마침 0 / 마쳤지만 재기상·미루기(버튼·말 합)·바로 끊음 0.5 / 아니면 1.
+        포춘까지 마친 세션의 대답 횟수가 계획 질문 수 ±1(길게는 4번 이상)을 벗어나면 학습에서 뺀다. Bandit이 고른 세션만 상태를 바꾼다."""
         self.calls.append(("strategy_learn", (log.log_id, session.session_id)))
-        if session.coaching_skipped or not steps:
-            return StrategyLearning(None, None)
-        reward = sum(s.step_status == "DONE" for s in steps) / len(steps)
+        if session.flow_completed_at is None:
+            reward = 0.0
+        elif session.rewake_count or session.snooze_count or session.quick_hangup_count:
+            reward = 0.5
+        else:
+            reward = 1.0
+        planned = CONVERSATION_LENGTHS.get((log.strategy or {}).get("conversation_length", ""))
+        n = session.answer_count
+        off_plan = (session.flow_completed_at is not None and planned is not None and n is not None
+                    and (n < planned - 1 or (planned < 5 and n > planned + 1)))
+        if off_plan:
+            return StrategyLearning(None, None, f"고른 길이와 대답 횟수({n})가 ±1을 벗어남")
         if log.source != "bandit":
             return StrategyLearning(reward, None)
         return StrategyLearning(reward, {"learned": [*(bandit_state or {}).get("learned", []), [log.strategy_id, reward]]})

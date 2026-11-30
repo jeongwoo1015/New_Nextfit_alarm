@@ -78,6 +78,8 @@ class MemoryUserRepository:
             _check_level(values.get(name), WAKE_LEVELS, name)
         current = self.settings.get(user_id)
         setting = replace(current, **values) if current else UserSetting(user_id=user_id, **values)
+        if setting.redial_mode not in codes.REDIAL_MODES:
+            raise ValidationFailed("다시 걸기 모드 값이 올바르지 않아요")            # 11/30 CHECK 요청
         self.settings[user_id] = replace(setting, updated_at=now_kst())
         return self.settings[user_id]
 
@@ -331,6 +333,8 @@ class MemorySessionRepository:
             raise ValidationFailed("포춘 스타일·출처 값이 올바르지 않아요")
         if updated.applied_intensity not in (None, *INTENSITIES) or updated.stretch_area not in (None, *STRETCH_AREAS):
             raise ValidationFailed("강도·스트레칭 부위 값이 올바르지 않아요")    # CHECK applied_intensity, stretch_area
+        if updated.redial_status not in (None, *codes.REDIAL_STATUSES) or updated.last_call_end_reason not in (None, *codes.CALL_END_REASONS):
+            raise ValidationFailed("다시 걸기·통화 종료 이유 값이 올바르지 않아요")   # 11/30 CHECK 요청
         self.sessions[session_id] = updated
         return updated
 
@@ -453,14 +457,27 @@ class MemoryPersonalizationRepository:
         found = [l for l in self.logs.values() if l.user_id == user_id and l.session_date == session_date]
         return min(found, key=lambda l: l.created_at) if found else None
 
+    def get_session_strategy_log(self, user_id, session_id):
+        found = [l for l in self.logs.values() if l.user_id == user_id and l.session_id == session_id]
+        return min(found, key=lambda l: l.created_at) if found else None
+
+    def list_unrewarded_logs(self, user_id, since, until):
+        found = [l for l in self.logs.values() if l.user_id == user_id and l.session_id and l.reward is None
+                 and not l.excluded_reason
+                 and since <= l.session_date <= until]
+        return sorted(found, key=lambda l: (l.session_date, l.created_at))
+
     def set_reward(self, log_id, reward):
         self.logs[log_id] = replace(self.logs[log_id], reward=reward)
+
+    def exclude_strategy_log(self, log_id, reason):
+        self.logs[log_id] = replace(self.logs[log_id], excluded_reason=reason)
 
     def get_bandit_state(self, state_key):
         return self.bandit.get(state_key)
 
     def save_bandit_state(self, state_key, state, user_id=None):
-        ok = (state_key in ("global", "wake:global") and user_id is None) or              (user_id is not None and state_key in (f"user:{user_id}", f"wake:user:{user_id}"))
+        ok = (state_key in ("global", "wake:global") and user_id is None) or              (user_id is not None and state_key in (f"user:{user_id}", f"wake:user:{user_id}", f"length:user:{user_id}"))
         if not ok:
             raise ValidationFailed(f"학습 상태 키가 올바르지 않아요: {state_key}")    # CHECK rs_bandit_state_key
         self.bandit[state_key] = state

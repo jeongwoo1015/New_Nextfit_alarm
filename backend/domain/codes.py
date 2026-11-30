@@ -74,3 +74,18 @@ def normalize_theme(theme: str) -> str:
 
 # 끝말잇기 승패 (11/28 앱 요청, RS_SESSION_STEP.GAME_WINNER): 사용자 승 / 넥스티 승
 GAME_WINNERS = ("USER", "NEXTY")
+
+# 11/30 대화 길이 밴딧 (AI 할 일, 서버는 값을 그대로 기록). 선택지와 계획 질문 수
+CONVERSATION_LENGTHS = {"short": 2, "standard": 3, "long": 5}
+# 11/30 바로 끊으면 다시 걸기. 통화 종료 이유: 사용자가 종료 버튼·뒤로 가기 / 연결 오류 / 전화 수신 등으로 끊김
+CALL_END_REASONS = ("USER", "ERROR", "INTERRUPTED")
+# 끝난 통화의 종류. 바로 끊음·대답 횟수는 브리핑 통화만 센다(다시 건 통화도 브리핑, AI B37: 코칭·포춘 통화 제외)
+CALL_KINDS = ("BRIEFING", "FORTUNE", "COACHING")
+REDIAL_MODES = ("OFF", "PENDING_ON", "ON")
+REDIAL_STATUSES = ("SCHEDULED", "CONNECTED", "CANCELED")
+REDIAL_AFTER_MIN = 5                # 바로 끊은 뒤 몇 분 뒤에 다시 거는지
+REDIAL_WINDOW = 5                   # 최근 받은 세션 몇 개를 보는지
+REDIAL_ON_HANGUPS = 2               # 그중 바로 끊음이 몇 개 이상이면 켜는지
+REDIAL_OFF_STREAK = 3               # 받은 세션 몇 개 연속으로 기상 확인까지 마치면 끄는지
+REDIAL_LOCK_SESSIONS = 3            # 켜거나 끈 뒤 받은 세션 몇 개 동안 다시 바꾸지 않는지
+REDIAL_OFF_NOTICE_TRIES = 2         # 해제 안내 시도 횟수 (그날 밤 + 다음 날 1번)
