@@ -239,15 +239,33 @@ def wake_raise_block(inp) -> str:
         return ""
     casual = inp.persona.tone == "CASUAL"
     new, old = s.wake_start_level, s.wake_raise_from
-    say = (f"내일 아침 알람은 소리를 {old}단계 대신 {new}단계에서 시작해 볼게. 너무 크면 말해 줘, 그대로 둘게." if casual
-           else f"내일 아침 알람은 소리를 {old}단계 대신 {new}단계에서 시작해 볼게요. 너무 크게 느껴지시면 말씀해 주세요, 그대로 둘게요.")
+    why = _raise_reason(getattr(s, "wake_raise_reason", ""))
+    if why:   # 중요한 날이라 올라가는 날(11/29 서버 요청): 그 일정을 이유로 한 번 말한다
+        say = (f"내일 {why} 일정이 있어서 알람 소리를 {old}단계 대신 {new}단계에서 시작할게. 너무 크면 말해 줘, 그대로 둘게." if casual
+               else f"내일 {why} 일정이 있어서 알람 소리를 {old}단계 대신 {new}단계에서 시작할게요. 너무 크게 느껴지시면 말씀해 주세요, 그대로 둘게요.")
+    else:
+        say = (f"내일 아침 알람은 소리를 {old}단계 대신 {new}단계에서 시작해 볼게. 너무 크면 말해 줘, 그대로 둘게." if casual
+               else f"내일 아침 알람은 소리를 {old}단계 대신 {new}단계에서 시작해 볼게요. 너무 크게 느껴지시면 말씀해 주세요, 그대로 둘게요.")
+    because = (f"내일 중요한 일정({why})이 있어서 올리는 것이므로 알림에서 그 일정을 이유로 한 번 짧게 말하고, 그 밖의 이유는 설명하지 않는다"
+               if why else "설득하거나 이유를 설명하지 않는다")
     keep = (f"알겠어, {old}단계 그대로 둘게." if casual else f"알겠어요, {old}단계 그대로 둘게요.")
     return ("[내일 알람 볼륨 상승 알림]\n"
             f"- 개인화가 내일 아침 알람 시작 볼륨을 {old}단계에서 {new}단계로 올리기로 했다. 이 변화는 사용자가 반대하지 않을 때만 적용된다. 그래서 마무리하기 전에 반드시 한 번 알려야 하고, 알리지 않고 마무리하지 않는다.\n"
-            f"- 순서: 내일 이야기(목표·특이사항)에 대한 사용자의 답을 들은 다음 응답은 바로 이 알림 하나만이다. 예) \"{say}\" 이 응답에서는 마무리 인사나 end_session을 하지 않고, 설득하거나 이유를 설명하지 않는다. 알림은 한 번만 한다.\n"
+            f"- 순서: 내일 이야기(목표·특이사항)에 대한 사용자의 답을 들은 다음 응답은 바로 이 알림 하나만이다. 예) \"{say}\" 이 응답에서는 마무리 인사나 end_session을 하지 않고, 설득하지 않으며, {because}. 단계 숫자({old}단계·{new}단계)는 꼭 말한다. 알림은 한 번만 한다.\n"
             f"- 알림에 대한 사용자의 답을 들은 뒤: 괜찮다고 하거나 별말이 없으면 아무것도 호출하지 않고 평소처럼 마무리한다(적용된다). "
             f"싫다·크다·그대로 두라고 하면, 이 알림이 이미 확인 질문이므로 다시 확인받지 않고 바로 update_setting(field=wake_volume, value={old}, scope=TODAY)을 호출한 뒤 \"{keep}\"처럼 한 문장으로만 알린다(이 응답에는 마무리 인사를 덧붙이지 않고, 사용자의 다음 말을 들은 뒤 평소처럼 마무리한다). "
             f"\"앞으로 계속\"·\"더 높게는 하지 마\"처럼 말했으면 scope=ALWAYS로 부른다. 호출하지 않고 그대로 두겠다고만 말하지 않는다. 이 요청을 처리하는 응답은 문장 수 제한의 예외다.")
+
+
+def _raise_reason(event: str) -> str:
+    """"09:00 면접" → "아침 9시 면접"(말하기 좋게). 시각이 없으면 제목만."""
+    text = clean(str(event or "")).strip()
+    m = re.match(r"(\d{1,2}):(\d{2})\s+(.+)", text)
+    if not m:
+        return text
+    h, mi, title = int(m.group(1)), int(m.group(2)), m.group(3)
+    when = f"아침 {h}시" if h < 12 else (f"낮 {h}시" if h == 12 else f"오후 {h - 12}시")
+    return f"{when}{f' {mi}분' if mi else ''} {title}"
 
 
 def format_event(e: CalendarEvent) -> str:
