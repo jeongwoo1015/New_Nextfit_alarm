@@ -45,7 +45,9 @@ def _blocks(strategy: Strategy) -> tuple[str, str]:
 
 
 def decide(user_id, sessions, today: date, condition: str | None = None, speech_style: str | None = None, mode: str = "rule",
-           bandit: ContextualBandit | None = None, rule_config: rules.RuleConfig = rules.RuleConfig(), rng=None) -> AgentDecision:
+           bandit: ContextualBandit | None = None, rule_config: rules.RuleConfig = rules.RuleConfig(), rng=None,
+           important_day: bool = False) -> AgentDecision:
+    """important_day: 대화 길이 밴딧(LengthBandit)에서 탐색 없이 평균이 가장 높은 길이를 쓰는 날(11/30). 옛 코칭 밴딧은 받기만 하고 무시한다."""
     log = DecisionLog(user_id=str(user_id), session_date=today.isoformat(), source="default", strategy_id=DEFAULT_STRATEGY.strategy_id,
                       strategy=DEFAULT_STRATEGY.to_dict(), mode=str(mode), prompt_version=PROMPT_VERSION)
     strategy = DEFAULT_STRATEGY
@@ -60,7 +62,10 @@ def decide(user_id, sessions, today: date, condition: str | None = None, speech_
                 group = ab_group(user_id, today) if bandit is not None else "rule"
                 log.ab_group, log.ab_propensity = group, (0.5 if bandit is not None else 1.0)   # Bandit이 없으면 무작위 배정이 아니다
             if group == "bandit" and bandit is not None:
-                pick = bandit.choose(stats, condition, speech_style, weekday=today.weekday(), rng=rng)
+                if getattr(bandit, "kind", None) == "length":
+                    pick = bandit.choose(stats, condition, speech_style, weekday=today.weekday(), rng=rng, important_day=important_day)
+                else:
+                    pick = bandit.choose(stats, condition, speech_style, weekday=today.weekday(), rng=rng)
                 strategy = bandit.arms[pick.arm]
                 log.source, log.context_key, log.propensity = "bandit", pick.context, pick.propensity
                 log.allowed_arms, log.explored = list(pick.allowed), pick.explored
