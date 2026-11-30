@@ -340,8 +340,8 @@ create table if not exists rs_morning_session (
   answer_count         smallint constraint rs_session_answer_count check (answer_count >= 0),  -- 브리핑 통화에서 대답한 횟수(대화 길이 준수 확인)
   quick_hangup_count   smallint not null default 0           -- 바로 끊음 횟수(첫 질문에 대답하기 전에 사용자가 직접 끊음)
                        constraint rs_session_quick_hangup check (quick_hangup_count >= 0),
-  last_call_end_reason varchar(15)                           -- 마지막 통화 종료 이유: USER / ERROR / INTERRUPTED(전화 수신 등)
-                       constraint rs_session_end_reason check (last_call_end_reason in ('USER', 'ERROR', 'INTERRUPTED')),
+  last_call_end_reason varchar(15)                           -- 마지막 통화 종료 이유: USER / ERROR / INTERRUPTED(전화 수신 등) / DONE(순서대로 넘어가거나 끝까지 마침)
+                       constraint rs_session_end_reason check (last_call_end_reason in ('USER', 'ERROR', 'INTERRUPTED', 'DONE')),
   redial_status        varchar(10)                           -- 다시 걸기: SCHEDULED / CONNECTED / CANCELED (NULL = 안 함)
                        constraint rs_session_redial_status check (redial_status in ('SCHEDULED', 'CONNECTED', 'CANCELED')),
   redial_at            timestamptz,                          -- 다시 걸 시각(바로 끊은 뒤 5분)
