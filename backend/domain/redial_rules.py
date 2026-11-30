@@ -45,7 +45,8 @@ def judge_call(transcript: list[dict]) -> CallJudgement:
 
 
 def is_quick_hangup(reason: str, judged: CallJudgement | None) -> bool:
-    """judged None = transcript가 오지 않음 → 바로 끊음 아님."""
+    """사용자가 직접 끊은 통화(USER)만 본다. DONE(정상 종료)·ERROR·INTERRUPTED는 바로 끊음 아님.
+    judged None = transcript가 오지 않음 → 바로 끊음 아님."""
     return reason == "USER" and judged is not None and not judged.answered_first
 
 

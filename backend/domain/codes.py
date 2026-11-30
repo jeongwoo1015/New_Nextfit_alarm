@@ -77,8 +77,9 @@ GAME_WINNERS = ("USER", "NEXTY")
 
 # 11/30 대화 길이 밴딧 (AI 할 일, 서버는 값을 그대로 기록). 선택지와 계획 질문 수
 CONVERSATION_LENGTHS = {"short": 2, "standard": 3, "long": 5}
-# 11/30 바로 끊으면 다시 걸기. 통화 종료 이유: 사용자가 종료 버튼·뒤로 가기 / 연결 오류 / 전화 수신 등으로 끊김
-CALL_END_REASONS = ("USER", "ERROR", "INTERRUPTED")
+# 11/30 바로 끊으면 다시 걸기. 통화 종료 이유: 사용자가 종료 버튼·뒤로 가기 / 연결 오류 / 전화 수신 등으로 끊김 /
+# 12/1 DONE = 순서대로 다음 통화로 넘어가거나 끝까지 마침(정상 종료, 바로 끊음으로 보지 않음)
+CALL_END_REASONS = ("USER", "ERROR", "INTERRUPTED", "DONE")
 # 끝난 통화의 종류. 바로 끊음·대답 횟수는 브리핑 통화만 센다(다시 건 통화도 브리핑, AI B37: 코칭·포춘 통화 제외)
 CALL_KINDS = ("BRIEFING", "FORTUNE", "COACHING")
 REDIAL_MODES = ("OFF", "PENDING_ON", "ON")

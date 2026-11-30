@@ -334,7 +334,7 @@ class SessionOut(Out):
     flow_completed_at: datetime | None = None  # 포춘까지 끝까지 마친 시각 (11/27, 리포트 기상 성공 기준)
     answer_count: int | None = None     # 11/30 브리핑 통화에서 사용자가 대답한 횟수 (통화 종료 보고의 transcript로 셈)
     quick_hangup_count: int = 0         # 11/30 첫 질문에 대답하기 전에 직접 끊은 횟수
-    last_call_end_reason: str | None = None   # 11/30 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED
+    last_call_end_reason: str | None = None   # 11/30 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED / DONE(12/1 정상 종료)
     redial_status: str | None = None    # 11/30 다시 걸기 SCHEDULED / CONNECTED / CANCELED (null = 안 함)
     redial_at: datetime | None = None   # 11/30 다시 걸 시각
 
@@ -400,7 +400,8 @@ class RewakeOut(BaseModel):
 
 class CallEndIn(BaseModel):
     """모닝콜 통화 한 번이 끝날 때마다 (11/30). 바로 끊어도 transcript를 꼭 보낸다(대답 판정이 transcript 기준).
-    reason: USER 종료 버튼·뒤로 가기 / ERROR 연결 오류 / INTERRUPTED 전화 수신 등 사용자가 끊지 않음.
+    reason: USER 종료 버튼·뒤로 가기 / ERROR 연결 오류 / INTERRUPTED 전화 수신 등 사용자가 끊지 않음 /
+    DONE 순서대로 다음 통화로 넘어가거나 끝까지 마침(12/1, 정상 종료라 바로 끊음으로 보지 않고 대답 횟수만 셈).
     call: 끝난 통화 종류 BRIEFING(다시 건 통화 포함) / FORTUNE / COACHING. 바로 끊음·대답 횟수는 BRIEFING만 센다(AI B37)."""
     reason: Literal[codes.CALL_END_REASONS]
     call: Literal[codes.CALL_KINDS]
