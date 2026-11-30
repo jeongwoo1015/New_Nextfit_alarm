@@ -132,3 +132,14 @@ def test_simulation_bandit_learns_the_right_length():
         assert res[(t, "bandit")]["late_reward"] > res[(t, "standard")]["late_reward"] + 0.05
         assert res[(t, "bandit")]["late_correct"] > 0.5
     assert best_arm("short_lover") == "short" and best_arm("long_lover") == "long"
+
+
+def test_survey_simulation_runs_and_volume_bandit_beats_fixed():
+    from ai.personalization import survey_sim as s
+    assert round(sum(s.WEIGHT.values()), 6) == 1 and abs(s.WEIGHT["easy_resleep"] - 0.46) < 1e-9
+    vt = s.volume_table(reps=20, rules=("fixed1", "fixed3", "now"))
+    total = "전체(설문 비율)"
+    assert vt[(total, "now")]["correct"] > max(vt[(total, "fixed1")]["correct"], vt[(total, "fixed3")]["correct"])
+    a = s.population_length(s.SPLITS["균등"], "standard", reps=20, days=56)["resleep_reward"]
+    b = s.population_length(s.SPLITS["균등"], "bandit", reps=20, days=56)["resleep_reward"]
+    assert b > a
