@@ -142,45 +142,23 @@ def test_stretch_content_is_3_minutes_but_others_keep_config(client, clock, ai):
 
 
 # ---------- 강도·성격 ----------
-def test_applied_intensity_saved_once_and_sent_to_ai(client, clock, ai):
+def test_applied_intensity_is_setting_value(client, clock, ai, repos):
+    """11/30: 강도는 사용자 설정값 고정. 지난 알람이 힘들었어도(자동 올리기 폐기) auto_intensity와 상관없이 설정값."""
     alarm = stretch_alarm(client, clock)
-    client.patch("/settings", json={"personality": "STRICT", "intensity": 1}, headers=H)
-    ai.intensity = 3                                                            # 자동 강도가 올렸다고 가정
-    v = start(client, alarm).json()
-    assert v["session"]["applied_intensity"] == 3
-    ai.intensity = 1
-    assert start(client, alarm).json()["session"]["applied_intensity"] == 3    # 재연결은 처음 정한 값
-    client.post(url(v, "/briefing-token"), json={}, headers=H)
-    p = last(ai, "briefing_token").persona
-    assert (p.personality, p.intensity, p.auto_intensity) == ("STRICT", 3, True)
-    assert last(ai, "decide")[3] == "STRICT"                                   # 전략 결정에도 성격
-
-
-def test_auto_intensity_off_uses_setting(client, clock, ai):
-    alarm = stretch_alarm(client, clock)
-    client.patch("/settings", json={"intensity": 2, "auto_intensity": False}, headers=H)
-    ai.intensity = 3
-    assert start(client, alarm).json()["session"]["applied_intensity"] == 2
-
-
-def test_intensity_history_is_past_sessions_oldest_first(client, clock, ai, repos):
-    alarm = stretch_alarm(client, clock)
-    for d in (date(2026, 11, 4), date(2026, 11, 2)):
+    client.patch("/settings", json={"personality": "STRICT", "intensity": 1, "auto_intensity": True}, headers=H)
+    for d in (date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4)):          # 사흘 연속 기상 실패·재기상
         s = repos.sessions.get_or_create_session(SessionSnapshot(USER_A, alarm["alarm_id"], d, "CONTENT", None, "EXERCISE",
                                                                  "STRETCH", time(6, 30), time(6, 30)))
-        repos.sessions.update_session(USER_A, s.session_id, {"alarm_rang_at": datetime.combine(d, time(6, 30), KST)})
-    start(client, alarm)
-    assert last(ai, "intensity") == (2, 2, True)
-
-
-def test_intensity_failure_does_not_block_alarm(client, clock, ai):
-    alarm = stretch_alarm(client, clock)
-
-    def boom(*_):
-        raise RuntimeError("AI 오류")
-    ai.today_intensity = boom
-    r = start(client, alarm)
-    assert r.status_code == 200 and r.json()["session"]["applied_intensity"] == 2
+        repos.sessions.update_session(USER_A, s.session_id, {"alarm_rang_at": datetime.combine(d, time(6, 30), KST),
+                                                             "rewake_count": 2})
+    v = start(client, alarm).json()
+    assert v["session"]["applied_intensity"] == 1
+    client.patch("/settings", json={"intensity": 3}, headers=H)
+    assert start(client, alarm).json()["session"]["applied_intensity"] == 1    # 재연결은 그날 처음 정한 값
+    client.post(url(v, "/briefing-token"), json={}, headers=H)
+    p = last(ai, "briefing_token").persona
+    assert (p.personality, p.intensity) == ("STRICT", 1)
+    assert last(ai, "decide")[3] == "STRICT"                                   # 전략 결정에도 성격
 
 
 def test_night_persona_has_personality(client, ai):

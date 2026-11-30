@@ -6,7 +6,7 @@ from backend.clients.ai_gateway import CalendarEvent
 from backend.core.auth import current_user_id
 from backend.services.morning_service import Location, MorningService, SessionView
 
-from .schemas import (BedtimeIn, BriefingTokenIn, CoachingTokenOut, FortuneTokenOut, LiveTokenOut, ProgressOut, RewakeOut, SessionOut, SessionStartIn,
+from .schemas import (BedtimeIn, CallEndIn, CallEndOut, BriefingTokenIn, CoachingTokenOut, FortuneTokenOut, LiveTokenOut, ProgressOut, RewakeOut, SessionOut, SessionStartIn,
                       GameScoreIn, GameScoreOut, SessionViewOut, SnoozeIn, SnoozeOut, WakeLogOut, WakeVolumeIn, StepDurationIn, StepOut, StepStatusIn, StretchAreaIn, StretchStepOut, VerdictIn)
 
 router = APIRouter(prefix="/morning", tags=["morning"])
@@ -30,10 +30,10 @@ def start_session(body: SessionStartIn, tasks: BackgroundTasks, user_id: str = D
                   svc: MorningService = Depends(morning_service)):
     """알람이 울릴 때. 오늘 그 알람의 세션을 만들거나(그날 값 스냅샷, 하루 한정 변경 반영) 이미 있으면 그대로 돌려준다.
     오늘의 포춘 문장은 응답 뒤 백그라운드에서 만들어 둔다(브리핑 동안 준비, 알람 응답을 늦추지 않음)."""
-    v = svc.start(user_id, body.alarm_id)
+    v = svc.start(user_id, body.alarm_id, body.redial)
     if not v.session.fortune_text:
         tasks.add_task(svc.prepare_fortune_quietly, user_id, v.session.session_id)
-    tasks.add_task(svc.learn_past_strategies, user_id)     # 끝내지 못한 지난 세션의 코칭 강도 학습
+    tasks.add_task(svc.learn_past_strategies, user_id)     # 끝내지 못한 지난 세션의 대화 길이 학습
     return _view(v)
 
 
@@ -52,6 +52,22 @@ def get_session(session_id: str, user_id: str = Depends(current_user_id), svc: M
 def rewake(session_id: str, user_id: str = Depends(current_user_id), svc: MorningService = Depends(morning_service)):
     """8초 무응답으로 재기상(AI) 음악을 틀 때마다 호출. 확인 멘트를 마치기 전이면 기상 실패가 된다."""
     return RewakeOut(rewake_count=svc.rewake(user_id, session_id))
+
+
+@router.post("/sessions/{session_id}/call-end", response_model=CallEndOut)
+def call_end(session_id: str, body: CallEndIn, user_id: str = Depends(current_user_id),
+             svc: MorningService = Depends(morning_service)):
+    """모닝콜 통화 한 번이 끝날 때마다 (11/30). 첫 질문에 대답하기 전에 사용자가 직접 끊었으면 바로 끊음으로 기록하고,
+    다시 걸기가 켜진 사용자면 redial_at(5분 뒤)을 준다. 세션 종료(/end)는 지금처럼 따로 부른다."""
+    r = svc.call_end(user_id, session_id, body.reason, [t.model_dump() for t in body.transcript] if body.transcript is not None else None)
+    return CallEndOut(session=SessionOut.model_validate(r.session), quick_hangup=r.quick_hangup, redial_at=r.redial_at)
+
+
+@router.post("/sessions/{session_id}/redial/cancel", response_model=SessionOut)
+def cancel_redial(session_id: str, user_id: str = Depends(current_user_id), svc: MorningService = Depends(morning_service)):
+    """다시 걸 시각 전에 다른 알람이 울리거나 사용자가 직접 모닝콜을 시작해 예약을 취소했을 때 (그 알람의 1회는 쓴 것으로 봄).
+    다른 알람으로 POST /morning/sessions를 부르면 서버가 알아서 취소하므로 이 호출은 그 밖의 경우용이다."""
+    return SessionOut.model_validate(svc.cancel_redial(user_id, session_id))
 
 
 @router.post("/sessions/{session_id}/snooze", response_model=SnoozeOut)

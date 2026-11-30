@@ -114,6 +114,9 @@ class PersonalizationRepository(Protocol):
     """6. 개인화 (서버만) — rs_strategy_log, rs_bandit_state, rs_wake_log"""
     def save_strategy_log(self, user_id: str, session_id: str | None, row: dict) -> str: ...  # DecisionLog.to_row(). JSON 문자열 칸은 JSON으로. log_id
     def get_strategy_log(self, user_id: str, session_date: date) -> StrategyLog | None: ...   # 그날 가장 먼저 만든 로그
+    # 11/30 대화 길이 밴딧: 학습 단위가 세션(알람 하나)이라 세션마다 로그 1개
+    def get_session_strategy_log(self, user_id: str, session_id: str) -> StrategyLog | None: ...   # 그 세션에 가장 먼저 만든 로그
+    def list_unrewarded_logs(self, user_id: str, since: date, until: date) -> list[StrategyLog]: ...  # 보상이 아직 없는 로그(세션 있는 것만), 날짜 순
     def set_reward(self, log_id: str, reward: float) -> None: ...
     def get_bandit_state(self, state_key: str) -> dict | None: ...                   # 코칭 'user:{user_id}'(B27, 'global'은 안 씀), 기상 볼륨 'wake:global'·'wake:user:{user_id}'
     def save_bandit_state(self, state_key: str, state: dict, user_id: str | None = None) -> None: ...  # 사용자 키는 user_id와 맞아야 함(아니면 DB CHECK 오류)

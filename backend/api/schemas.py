@@ -55,6 +55,8 @@ class SettingOut(Out):
     app_language: str
     wake_max_start_level: int | None    # 기상 알람 시작 볼륨 상한 1~5 (null = 제한 없음, 11/22)
     wake_next_level: int | None         # 다음 알람 한 번만 이 단계로 시작 1~5 (울리고 나면 서버가 비움)
+    redial_enabled: bool = True         # 11/30 "바로 끊으면 다시 걸기" 설정 (끄면 항상 꺼짐)
+    redial_mode: str = "OFF"            # OFF / PENDING_ON(굿나잇콜 안내 대기) / ON(바로 끊으면 5분 뒤 다시 걸기)
     updated_at: datetime | None = None
 
 
@@ -106,6 +108,8 @@ class SettingPatch(BaseModel):
     app_language: str | None = Field(default=None, min_length=1, max_length=10)
     wake_max_start_level: WakeLevel | None = None   # null을 보내면 비운다 (아래 둘만, 나머지는 null이면 무시)
     wake_next_level: WakeLevel | None = None
+    redial_enabled: bool | None = None   # 11/30 다시 걸기 끄기·켜기
+    # auto_intensity: 11/30부터 쓰지 않음(강도는 설정값 고정). 예전 앱이 보내도 받기만 한다
 
 
 SETTING_NULLABLE = {"wake_max_start_level", "wake_next_level"}
@@ -279,6 +283,7 @@ class VoiceTextIn(BaseModel):
 # ---------- 아침 흐름 ----------
 class SessionStartIn(BaseModel):
     alarm_id: str
+    redial: bool = False                # 11/30 바로 끊은 뒤 서버가 예약한 다시 걸기로 울린 것 (받기 없이 자동 연결)
 
 
 class StepOut(Out):
@@ -327,6 +332,12 @@ class SessionOut(Out):
     reported_bedtime: datetime | None = None   # 모닝콜에서 말한 어젯밤 잠든 시각 (11/27)
     auto_connected: bool = False        # 3번 다 미룬 뒤 자동 연결로 시작한 세션 (11/27, 기상 볼륨 학습 제외)
     flow_completed_at: datetime | None = None  # 포춘까지 끝까지 마친 시각 (11/27, 리포트 기상 성공 기준)
+    voice_snooze_count: int = 0         # 11/30 그중 말로 미룬 횟수
+    answer_count: int | None = None     # 11/30 사용자가 대답한 횟수 (통화 종료 보고의 transcript로 셈)
+    quick_hangup_count: int = 0         # 11/30 첫 질문에 대답하기 전에 직접 끊은 횟수
+    last_call_end_reason: str | None = None   # 11/30 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED
+    redial_status: str | None = None    # 11/30 다시 걸기 SCHEDULED / CONNECTED / CANCELED (null = 안 함)
+    redial_at: datetime | None = None   # 11/30 다시 걸 시각
 
 
 class StretchStepOut(Out):
@@ -386,6 +397,20 @@ class StepDurationIn(BaseModel):
 
 class RewakeOut(BaseModel):
     rewake_count: int
+
+
+class CallEndIn(BaseModel):
+    """모닝콜 통화 한 번이 끝날 때마다 (11/30). 바로 끊어도 transcript를 꼭 보낸다(대답 판정이 transcript 기준).
+    reason: USER 종료 버튼·뒤로 가기 / ERROR 연결 오류 / INTERRUPTED 전화 수신 등 사용자가 끊지 않음."""
+    reason: Literal[codes.CALL_END_REASONS]
+    transcript: list[TranscriptTurn] | None = Field(default=None, max_length=2000)   # 없으면 바로 끊음으로 세지 않음
+
+
+class CallEndOut(BaseModel):
+    session: "SessionOut"
+    quick_hangup: bool                  # 이번 통화가 바로 끊음인가
+    redial_at: datetime | None          # 다시 걸 시각. 있으면 앱이 이 시각에 알람을 예약하고, 울리면 받기 없이 모닝콜을 연결
+                                        # (POST /morning/sessions에 redial: true). 그 전에 다른 알람·직접 시작이면 /redial/cancel
 
 
 class SnoozeIn(BaseModel):

@@ -85,13 +85,13 @@ def test_real_gateway_passes_plan_persona_and_stretch_routines():
     assert "select_stretch_area" in text and "턱 당기기" in text           # 부위 고르기 함수와 다른 부위 루틴이 지시문에
 
 
-def test_real_gateway_intensity_reads_morning_sessions():
-    from backend.domain.models import MorningSession
+def test_real_gateway_judge_call_falls_back_to_server_rule():
+    """AI 판정 함수(11/30 요청)가 아직 없으면 같은 기준의 서버 규칙으로 판정한다."""
     gw = RealAIGateway("k")
-    hard = MorningSession("s", "u", "a", date(2026, 11, 1), "CONTENT", None, "EXERCISE", "STRETCH", time(7), time(7),
-                          wake_success=False)
-    assert gw.today_intensity(1, [hard, hard, hard], True) == 2               # 3번 중 2번 이상 힘들면 한 단계
-    assert gw.today_intensity(1, [hard, hard, hard], False) == 1
+    said = [{"role": "assistant", "text": "좋은 아침이에요. 개운해요, 아직 졸려요?"}, {"role": "user", "text": "졸려요"}]
+    r = gw.judge_call(said)
+    assert (r.answered_first, r.answer_count) == (True, 1)
+    assert gw.judge_call(said[:1]).answered_first is False
 
 
 def test_stretch_area_codes_match_ai():

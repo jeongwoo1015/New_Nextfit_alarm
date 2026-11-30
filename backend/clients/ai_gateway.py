@@ -8,7 +8,8 @@ import importlib.util
 import logging
 import random
 import time as _time
-from dataclasses import asdict, dataclass, field
+import importlib
+from dataclasses import asdict, dataclass, field, fields
 from datetime import date, time
 from typing import Protocol
 
@@ -16,6 +17,8 @@ import httpx
 
 from backend.core.config import Settings
 from backend.core.errors import ServiceUnavailable
+from backend.domain import redial_rules
+from backend.domain.redial_rules import CallJudgement
 from backend.domain.models import (AlarmRoutineItem, MorningSession, NightRecord, RecentRecords, SessionStep, StrategyLog,
                                    UserSetting)
 
@@ -99,6 +102,7 @@ class NightContext:
     routine_item_secs: tuple[int, ...] = () # routine_items와 같은 순서의 현재 시간(초)
     allow_skip_coaching: bool = True
     settings: SettingsView | None = None    # 대화로 바꿀 수 있는 설정 (update_setting, B22)
+    redial_notice: str = ""                 # 11/30 오늘 밤 다시 걸기 안내: ON(켜기 전 안내) / OFF(끈 뒤 안내) / ""
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,7 @@ class BriefingContext:
     already_done: bool = False              # 오늘 단계를 이미 모두 마친 날 (앱 재진입) → 짧게 칭찬만
     settings: SettingsView | None = None    # 대화로 바꿀 수 있는 설정 (update_setting, B22)
     snoozes_today: int = 0                  # 오늘 미룬 횟수 (버튼·말 합산). 하루 한도면 AI가 reschedule_alarm을 받지 않는다 (B21)
+    redial: bool = False                    # 11/30 바로 끊은 뒤 다시 건 통화 → "방금 끊으셨죠? …"로 기상 확인부터 (AI 입력에 칸이 생기면 넘긴다)
 
 
 @dataclass(frozen=True)
@@ -292,7 +297,6 @@ class AIGateway(Protocol):
                               today: date, english_level: str = "", context: str = "") -> ContentPlan: ...  # 실패해도 AI 쪽 기본 단계를 돌려준다
     def stretch_routines(self, duration_sec: int) -> dict[str, list[ContentStep]]: ...   # 부위 12개 루틴 {부위: 단계} (스트레칭은 180초)
     def morning_plan(self, has_one_liner: bool, coaching: bool) -> tuple[str, ...]: ...   # 아침 순서표 (AI B15)
-    def today_intensity(self, base: int, sessions: list, auto: bool) -> int: ...          # sessions = 지난 MorningSession(오래된 것부터)
     def decide_strategy(self, user_id: str, records: RecentRecords, today: date, condition: str | None,
                         speech_style: str | None, mode: str, bandit_state: dict | None) -> StrategyDecision: ...
     def strategy_blocks(self, strategy: dict | None) -> tuple[str, str]: ...   # 재연결: 로그의 strategy → (브리핑, 코칭) 문장
@@ -303,6 +307,8 @@ class AIGateway(Protocol):
     def decide_wake_level(self, user_id: str, session_date: date, personal: dict | None, global_: dict | None,
                           w: WakeInputs, seed: str) -> WakeDecision: ...
     def wake_raise_announced(self, ai_text: str, level: int) -> bool: ...    # 밤 대화에서 AI가 올린다고 실제로 말했는가
+    def redial_notice_announced(self, ai_text: str, kind: str) -> bool: ...  # 11/30 굿나잇콜에서 다시 걸기 안내(ON/OFF)를 실제로 말했는가
+    def judge_call(self, transcript: list[dict]) -> CallJudgement: ...      # 11/30 모닝콜 한 통화: 첫 질문에 대답했나, 대답 횟수
     def learn_strategy(self, bandit_state: dict | None, log: StrategyLog, session: MorningSession,
                        steps: list[SessionStep]) -> StrategyLearning: ...    # 코칭 강도: 그날 결과로 보상을 매기고 학습 (11/21)
     def learn_wake(self, state: dict | None, context_key: str, start_level: int, received_level: int | None,
@@ -310,6 +316,20 @@ class AIGateway(Protocol):
     def judge_wordchain(self, words: list[str], word: str) -> dict: ...
     # 끝말잇기 글자 판정 (AI B26): {"valid": true, "next": "정원"|None} / {"valid": false, "reason": "…"} / {"status": "FAILED"}
     # 이미 확인 성공으로 학습한 날을 실패로 고침(11/24 미루기): 받은 단계 칸의 성공 1 → 실패 1. 옮길 성공이 없으면 None
+
+
+def _ai_function(module: str, name: str):
+    """AI 파트가 아직 만들지 않은 함수면 None (11/30 새 계약: 그전까지 서버 규칙으로 동작)."""
+    try:
+        return getattr(importlib.import_module(module), name, None)
+    except ImportError:
+        return None
+
+
+def _supported(input_cls, **values) -> dict:
+    """AI 입력 클래스에 칸이 생긴 값만 넘긴다 (칸이 없으면 AI 쪽 기본 동작)."""
+    names = {f.name for f in fields(input_cls)}
+    return {k: v for k, v in values.items() if k in names}
 
 
 def _wake(v) -> time | None:
@@ -365,7 +385,8 @@ class RealAIGateway:
             now_hhmm=ctx.now_hhmm, tomorrow_wake_time=ctx.tomorrow_wake_time,
             events_tomorrow=tuple(ai.CalendarEvent(e.title, e.start, e.end, e.all_day) for e in ctx.events_tomorrow),
             routine_items=ctx.routine_items, routine_item_secs=ctx.routine_item_secs,
-            allow_skip_coaching=ctx.allow_skip_coaching, settings=self._settings(ai, ctx.settings))
+            allow_skip_coaching=ctx.allow_skip_coaching, settings=self._settings(ai, ctx.settings),
+            **_supported(ai.NightInput, redial_notice=ctx.redial_notice))
         return self._issue("night", build_setup("night", inp))
 
     @staticmethod
@@ -415,7 +436,8 @@ class RealAIGateway:
             now_hhmm=ctx.now_hhmm, events_today=tuple(ai.CalendarEvent(e.title, e.start, e.end, e.all_day) for e in ctx.events_today),
             weather=ai.Weather(**asdict(ctx.weather)) if ctx.weather else None, night=self._night(ai, ctx.night),
             strategy_block=ctx.strategy_block, plan=ctx.plan, already_done=ctx.already_done,
-            settings=self._settings(ai, ctx.settings), snoozes_today=ctx.snoozes_today)
+            settings=self._settings(ai, ctx.settings), snoozes_today=ctx.snoozes_today,
+            **_supported(ai.BriefingInput, redial=ctx.redial))
         return self._issue("briefing", build_setup("briefing", inp))
 
     def issue_coaching_token(self, ctx: CoachingContext) -> LiveToken:
@@ -448,11 +470,6 @@ class RealAIGateway:
     def morning_plan(self, has_one_liner: bool, coaching: bool) -> tuple[str, ...]:
         from ai.tasks.morning_plan import morning_plan
         return tuple(morning_plan(has_one_liner, coaching))
-
-    def today_intensity(self, base: int, sessions: list, auto: bool) -> int:
-        """AI 쪽 history_from_sessions는 wake_success·rewake_count·applied_intensity 속성만 읽어 MorningSession을 그대로 넘긴다."""
-        from ai.personalization.intensity import history_from_sessions, today_intensity
-        return today_intensity(base, history_from_sessions(sessions), auto)
 
     def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state) -> StrategyDecision:
         from ai.personalization.agent import decide
@@ -495,6 +512,20 @@ class RealAIGateway:
     def wake_raise_announced(self, ai_text: str, level: int) -> bool:
         from ai.personalization.wake_volume import raise_announced
         return raise_announced(ai_text, level)
+
+    def redial_notice_announced(self, ai_text: str, kind: str) -> bool:
+        """AI 판정 함수(ai.personalization.redial.notice_announced, 11/30 요청)가 아직 없으면 서버 기본 규칙."""
+        fn = _ai_function("ai.personalization.redial", "notice_announced")
+        return fn(ai_text, kind) if fn else redial_rules.notice_said(ai_text, kind)
+
+    def judge_call(self, transcript: list[dict]) -> CallJudgement:
+        """AI 판정 함수(ai.tasks.transcript.judge_call, 11/30 요청)가 아직 없으면 같은 기준의 서버 규칙."""
+        fn = _ai_function("ai.tasks.transcript", "judge_call")
+        if not fn:
+            return redial_rules.judge_call(transcript)
+        r = fn(transcript)
+        get = r.get if isinstance(r, dict) else lambda k, r=r: getattr(r, k)
+        return CallJudgement(bool(get("answered_first")), int(get("answer_count")))
 
     def learn_strategy(self, bandit_state, log: StrategyLog, session: MorningSession, steps: list[SessionStep]) -> StrategyLearning:
         from ai.personalization.agent import learn
@@ -575,14 +606,17 @@ class UnavailableAIGateway:
     def stretch_routines(self, duration_sec):
         return {}               # 부위 고르기 없이 전신 루틴
 
-    def today_intensity(self, base, sessions, auto):
-        return base
-
     def decide_wake_level(self, user_id, session_date, personal, global_, w, seed):
         return default_wake_decision(user_id, session_date, w)      # 알람은 울려야 하므로 기본 단계
 
     def wake_raise_announced(self, ai_text, level):
         return False
+
+    def redial_notice_announced(self, ai_text, kind):
+        return False            # 알렸는지 모르면 켜지 않는다(해제 안내는 다음 날 다시 시도)
+
+    def judge_call(self, transcript):
+        return redial_rules.judge_call(transcript)   # AI 없이도 같은 기준
 
     def learn_wake(self, state, context_key, start_level, received_level, confirmed):
         return None             # 학습 없이 기록만 남는다

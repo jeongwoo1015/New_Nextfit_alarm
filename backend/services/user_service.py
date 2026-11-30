@@ -8,6 +8,7 @@ from backend.domain import codes
 from backend.domain.alarm_rules import ALARM_FIELDS, validate_alarm
 from backend.domain.models import Alarm, User, UserSetting
 from backend.domain.user_rules import validate_setting, validate_user
+from backend.core.timeutil import now_kst
 from backend.jobs import maintenance
 from backend.repositories.registry import Repositories
 
@@ -17,7 +18,8 @@ FIRST_ALARM_TIME = time(7, 0)
 USER_FIELDS = {"user_name", "birth_date", "gender"}
 SETTING_FIELDS = {"user_call_name", "tone", "speech_style", "voice_type", "sleep_alarm_enabled", "sleep_time",
                   "music_genre", "theme", "app_language", "personality", "intensity", "auto_intensity", "english_level",
-                  "wake_max_start_level", "wake_next_level"}
+                  "wake_max_start_level", "wake_next_level", "redial_enabled"}
+# auto_intensity는 예전 앱이 보낼 수 있어 받지만 11/30부터 쓰지 않는다(강도는 설정값 고정)
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +116,8 @@ class UserService:
         if "theme" in changes:                                                # 예전 앱의 SYSTEM → AUTO (11/18 DB가 SYSTEM을 거절)
             changes = {**changes, "theme": codes.normalize_theme(changes["theme"])}
         validate_setting(replace(setting, **_pick(changes, SETTING_FIELDS)))
+        if changes.get("redial_enabled") is False and setting.redial_mode != "OFF":   # 11/30 설정에서 끄면 항상 꺼짐(안내 없음)
+            changes = {**changes, "redial_mode": "OFF", "redial_mode_changed_at": now_kst(), "redial_off_notice_tries": None}
         return self.r.users.save_setting(user_id, changes)
 
     def change_setting_by_voice(self, user_id: str, field: str, value: str, scope: str | None = None) -> UserSetting:
