@@ -30,6 +30,7 @@ class FakeAIGateway:
     redial_announced: bool | None = None        # 정하면 redial_notice_announced가 이 값 (None이면 서버 기본 규칙)
     calls: list = field(default_factory=list)
     decide_states: dict = field(default_factory=dict)       # 사용자별 decide_strategy가 받은 학습 상태
+    important_days: dict = field(default_factory=dict)      # 사용자별 decide_strategy가 받은 중요한 날 여부
     content_extra: tuple = ()                   # 마지막 compose_content_steps의 (english_level, context)
     fortune_plan: tuple = ()                    # 마지막 포춘 토큰의 순서표
     wake_recommended: int = 1                   # decide_wake_level이 추천하는 시작 단계
@@ -62,8 +63,9 @@ class FakeAIGateway:
         return ContentPlan([ContentStep(s.name, sec, s.response_type, s.script) for s, sec in zip(self.content, secs)],
                            content_option or self.content_option)
 
-    def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state):
+    def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state, important_day=False):
         self.calls.append(("decide", (user_id, today, condition, speech_style, mode, len(records.sessions))))
+        self.important_days[user_id] = important_day
         self.decide_states[user_id] = bandit_state                    # 사용자마다 받은 학습 상태 (B27)
         b, c = self.strategy_blocks(self.strategy)
         row = {"user_id": user_id, "session_date": today.isoformat(), "source": "rule", "mode": mode,
@@ -126,12 +128,12 @@ class FakeAIGateway:
         return redial_rules.judge_call(transcript)
 
     def learn_strategy(self, bandit_state, log, session, steps):
-        """11/30 대화 길이 밴딧 보상 흉내: 포춘까지 못 마침 0 / 마쳤지만 재기상·말로 미루기·바로 끊음 0.5 / 아니면 1.
+        """11/30 대화 길이 밴딧 보상 흉내(AI length_outcome): 포춘까지 못 마침 0 / 마쳤지만 재기상·미루기(버튼·말 합)·바로 끊음 0.5 / 아니면 1.
         포춘까지 마친 세션의 대답 횟수가 계획 질문 수 ±1(길게는 4번 이상)을 벗어나면 학습에서 뺀다. Bandit이 고른 세션만 상태를 바꾼다."""
         self.calls.append(("strategy_learn", (log.log_id, session.session_id)))
         if session.flow_completed_at is None:
             reward = 0.0
-        elif session.rewake_count or session.voice_snooze_count or session.quick_hangup_count:
+        elif session.rewake_count or session.snooze_count or session.quick_hangup_count:
             reward = 0.5
         else:
             reward = 1.0
@@ -139,7 +141,9 @@ class FakeAIGateway:
         n = session.answer_count
         off_plan = (session.flow_completed_at is not None and planned is not None and n is not None
                     and (n < planned - 1 or (planned < 5 and n > planned + 1)))
-        if log.source != "bandit" or off_plan:
+        if off_plan:
+            return StrategyLearning(None, None, f"고른 길이와 대답 횟수({n})가 ±1을 벗어남")
+        if log.source != "bandit":
             return StrategyLearning(reward, None)
         return StrategyLearning(reward, {"learned": [*(bandit_state or {}).get("learned", []), [log.strategy_id, reward]]})
 

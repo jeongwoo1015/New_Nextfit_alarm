@@ -2,12 +2,14 @@
 
 - 바로 끊음 = 첫 질문("개운해요, 아직 졸려요?")에 대답하기 전에 사용자가 직접 통화를 끝냄(종료 버튼·뒤로 가기).
   연결 오류·전화 수신으로 끊긴 것, 미루기, 받지 않고 끄기는 아니다.
-- 대답 판정은 서버가 transcript로 한다: 넥스티의 첫 발화 뒤에 사용자 발화(공백 빼고 2글자 이상)가 있으면 대답함.
+- 대답 판정은 서버가 브리핑 통화의 transcript로 한다(AI 기준, 11/30 팀 확정): 넥스티의 첫 발화 뒤에 사용자 발화(글자 한 자 이상)가
+  있으면 대답함. 코칭·포춘 통화는 세지 않는다.
   transcript가 오지 않으면(앱 오류) 바로 끊음으로 치지 않는다 — 잘못 다시 거는 쪽이 사용자에게 더 불편하다.
 - 모드: 최근 받은 세션 5개 중 바로 끊음 2개 이상 → 켜기 대기(굿나잇콜에서 안내해야 켜짐).
   켜진 뒤 받은 세션 3개 연속 기상 확인까지 마침 → 바로 끄고 그날 밤 안내. 켜거나 끈 뒤 받은 세션 3개 동안은 다시 바꾸지 않는다.
   사용자가 설정에서 끄면 항상 꺼짐.
 """
+import re
 from dataclasses import dataclass
 from datetime import datetime, time
 
@@ -22,18 +24,24 @@ class CallJudgement:
     answer_count: int        # 이 통화에서 대답한 횟수
 
 
-def _is_answer(turn: dict) -> bool:
-    text = "".join(str(turn.get("text") or "").split())
-    return turn.get("role") == "user" and len(text) >= codes.ANSWER_MIN_CHARS
+_USER_ROLES = {"user", "human", "사용자"}
+_SPOKEN = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9]")
 
 
 def judge_call(transcript: list[dict]) -> CallJudgement:
-    """넥스티 첫 발화 뒤의 사용자 대답만 센다(넥스티가 말하기 전의 "여보세요"·잡음은 대답이 아님)."""
-    first_ai = next((i for i, t in enumerate(transcript) if t.get("role") != "user" and str(t.get("text") or "").strip()), None)
-    if first_ai is None:
-        return CallJudgement(False, 0)
-    n = sum(_is_answer(t) for t in transcript[first_ai + 1:])
-    return CallJudgement(n > 0, n)
+    """AI 판정(ai.tasks.transcript.answered_first_question·answer_count, B37)과 같은 기준 — AI를 쓸 수 없을 때 쓴다.
+    넥스티 첫 발화 뒤의 사용자 발화 중 글자(한글·영문·숫자)가 한 자 이상이면 대답("네"·"응"도 대답).
+    넥스티 발화 사이에 이어진 사용자 발화 여러 줄은 한 번으로 센다. 넥스티가 말하기 전의 "여보세요"·잡음은 대답이 아니다."""
+    count, ai_spoke, in_answer = 0, False, False
+    for t in transcript or []:
+        text = str(t.get("text") or "").strip()
+        if not text:
+            continue
+        if str(t.get("role") or "").strip().lower() not in _USER_ROLES:
+            ai_spoke, in_answer = True, False
+        elif ai_spoke and _SPOKEN.search(text) and not in_answer:
+            count, in_answer = count + 1, True
+    return CallJudgement(count > 0, count)
 
 
 def is_quick_hangup(reason: str, judged: CallJudgement | None) -> bool:

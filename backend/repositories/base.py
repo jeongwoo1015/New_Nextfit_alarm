@@ -116,9 +116,10 @@ class PersonalizationRepository(Protocol):
     def get_strategy_log(self, user_id: str, session_date: date) -> StrategyLog | None: ...   # 그날 가장 먼저 만든 로그
     # 11/30 대화 길이 밴딧: 학습 단위가 세션(알람 하나)이라 세션마다 로그 1개
     def get_session_strategy_log(self, user_id: str, session_id: str) -> StrategyLog | None: ...   # 그 세션에 가장 먼저 만든 로그
-    def list_unrewarded_logs(self, user_id: str, since: date, until: date) -> list[StrategyLog]: ...  # 보상이 아직 없는 로그(세션 있는 것만), 날짜 순
+    def list_unrewarded_logs(self, user_id: str, since: date, until: date) -> list[StrategyLog]: ...  # 보상도 제외 사유도 없는 로그(세션 있는 것만), 날짜 순
     def set_reward(self, log_id: str, reward: float) -> None: ...
-    def get_bandit_state(self, state_key: str) -> dict | None: ...                   # 코칭 'user:{user_id}'(B27, 'global'은 안 씀), 기상 볼륨 'wake:global'·'wake:user:{user_id}'
+    def exclude_strategy_log(self, log_id: str, reason: str) -> None: ...   # 11/30 학습 제외 사유 (rs_strategy_log.excluded_reason)
+    def get_bandit_state(self, state_key: str) -> dict | None: ...                   # 대화 길이 'length:user:{user_id}'(11/30), 옛 코칭 'user:{user_id}'(보존만), 기상 볼륨 'wake:global'·'wake:user:{user_id}'
     def save_bandit_state(self, state_key: str, state: dict, user_id: str | None = None) -> None: ...  # 사용자 키는 user_id와 맞아야 함(아니면 DB CHECK 오류)
 
     # 기상 볼륨 기록 — rs_wake_log, 하루 1행 (11/22). 행은 DB 칸 그대로의 dict(session_date는 ISO 문자열)

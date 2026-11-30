@@ -5,11 +5,11 @@
 루틴 항목 "사용 중" = 알람 항목 시간이 0보다 큼.
 """
 import importlib.util
+import json
 import logging
 import random
 import time as _time
-import importlib
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field
 from datetime import date, time
 from typing import Protocol
 
@@ -102,7 +102,7 @@ class NightContext:
     routine_item_secs: tuple[int, ...] = () # routine_items와 같은 순서의 현재 시간(초)
     allow_skip_coaching: bool = True
     settings: SettingsView | None = None    # 대화로 바꿀 수 있는 설정 (update_setting, B22)
-    redial_notice: str = ""                 # 11/30 오늘 밤 다시 걸기 안내: ON(켜기 전 안내) / OFF(끈 뒤 안내) / ""
+    redial_notice: str = ""                 # 11/30 오늘 밤 다시 걸기 안내: ON(켜기 전 안내) / OFF(끈 뒤 안내) / "" (AI NightInput.rewake_notice)
 
 
 @dataclass(frozen=True)
@@ -133,7 +133,7 @@ class BriefingContext:
     already_done: bool = False              # 오늘 단계를 이미 모두 마친 날 (앱 재진입) → 짧게 칭찬만
     settings: SettingsView | None = None    # 대화로 바꿀 수 있는 설정 (update_setting, B22)
     snoozes_today: int = 0                  # 오늘 미룬 횟수 (버튼·말 합산). 하루 한도면 AI가 reschedule_alarm을 받지 않는다 (B21)
-    redial: bool = False                    # 11/30 바로 끊은 뒤 다시 건 통화 → "방금 끊으셨죠? …"로 기상 확인부터 (AI 입력에 칸이 생기면 넘긴다)
+    redial: bool = False                    # 11/30 바로 끊은 뒤 다시 건 통화 → "방금 끊으셨죠? …"로 기상 확인부터 (AI BriefingInput.rewake)
 
 
 @dataclass(frozen=True)
@@ -178,7 +178,7 @@ class ContentPlan:
 
 @dataclass(frozen=True)
 class StrategyDecision:
-    strategy: dict              # 코칭 강도·브리핑 길이·응원 정도 (RS_STRATEGY_LOG.STRATEGY)
+    strategy: dict              # 대화 길이 conversation_length short/standard/long (RS_STRATEGY_LOG.STRATEGY, 11/30)
     briefing_block: str
     coaching_block: str
     log_row: dict               # DecisionLog.to_row() → rs_strategy_log
@@ -186,8 +186,9 @@ class StrategyDecision:
 
 @dataclass(frozen=True)
 class StrategyLearning:
-    reward: float | None        # 단계 수행 비율 0~1 (AI coaching_reward). 코칭을 안 한 날·단계가 없는 날은 None(기록·학습 안 함)
-    state: dict | None          # 갱신한 코칭 Bandit 상태. Bandit이 고른 날이 아니면 None(저장할 것 없음)
+    reward: float | None        # 대화 길이 보상 1 / 0.5 / 0 (AI length_outcome, 11/30). 학습에서 뺀 세션은 None
+    state: dict | None          # 갱신한 대화 길이 Bandit 상태. Bandit이 고른 세션이 아니면 None(저장할 것 없음)
+    excluded: str = ""          # 학습에서 뺀 이유(고른 길이와 대답 횟수가 ±1을 벗어남 등). 학습하면 ""
 
 
 @dataclass(frozen=True)
@@ -298,7 +299,8 @@ class AIGateway(Protocol):
     def stretch_routines(self, duration_sec: int) -> dict[str, list[ContentStep]]: ...   # 부위 12개 루틴 {부위: 단계} (스트레칭은 180초)
     def morning_plan(self, has_one_liner: bool, coaching: bool) -> tuple[str, ...]: ...   # 아침 순서표 (AI B15)
     def decide_strategy(self, user_id: str, records: RecentRecords, today: date, condition: str | None,
-                        speech_style: str | None, mode: str, bandit_state: dict | None) -> StrategyDecision: ...
+                        speech_style: str | None, mode: str, bandit_state: dict | None,
+                        important_day: bool = False) -> StrategyDecision: ...   # 11/30 대화 길이 밴딧(중요한 날은 탐색 안 함)
     def strategy_blocks(self, strategy: dict | None) -> tuple[str, str]: ...   # 재연결: 로그의 strategy → (브리핑, 코칭) 문장
     def compose_fortune(self, one_liner: str, tone: str, today: date, diary_text: str) -> Fortune: ...
     def issue_fortune_token(self, persona: Persona, fortune: Fortune, based_on: str = "",
@@ -308,28 +310,14 @@ class AIGateway(Protocol):
                           w: WakeInputs, seed: str) -> WakeDecision: ...
     def wake_raise_announced(self, ai_text: str, level: int) -> bool: ...    # 밤 대화에서 AI가 올린다고 실제로 말했는가
     def redial_notice_announced(self, ai_text: str, kind: str) -> bool: ...  # 11/30 굿나잇콜에서 다시 걸기 안내(ON/OFF)를 실제로 말했는가
-    def judge_call(self, transcript: list[dict]) -> CallJudgement: ...      # 11/30 모닝콜 한 통화: 첫 질문에 대답했나, 대답 횟수
+    def judge_call(self, transcript: list[dict]) -> CallJudgement: ...      # 11/30 브리핑 통화 하나: 첫 질문에 대답했나, 대답 횟수
     def learn_strategy(self, bandit_state: dict | None, log: StrategyLog, session: MorningSession,
-                       steps: list[SessionStep]) -> StrategyLearning: ...    # 코칭 강도: 그날 결과로 보상을 매기고 학습 (11/21)
+                       steps: list[SessionStep]) -> StrategyLearning: ...    # 대화 길이: 세션 결과로 보상 1/0.5/0을 매기고 학습 (11/30)
     def learn_wake(self, state: dict | None, context_key: str, start_level: int, received_level: int | None,
                    confirmed: bool | None) -> dict | None: ...              # 반영한 새 학습 상태, 값이 잘못됐으면 None (confirmed는 AI가 무시, B28)
     def judge_wordchain(self, words: list[str], word: str) -> dict: ...
     # 끝말잇기 글자 판정 (AI B26): {"valid": true, "next": "정원"|None} / {"valid": false, "reason": "…"} / {"status": "FAILED"}
     # 이미 확인 성공으로 학습한 날을 실패로 고침(11/24 미루기): 받은 단계 칸의 성공 1 → 실패 1. 옮길 성공이 없으면 None
-
-
-def _ai_function(module: str, name: str):
-    """AI 파트가 아직 만들지 않은 함수면 None (11/30 새 계약: 그전까지 서버 규칙으로 동작)."""
-    try:
-        return getattr(importlib.import_module(module), name, None)
-    except ImportError:
-        return None
-
-
-def _supported(input_cls, **values) -> dict:
-    """AI 입력 클래스에 칸이 생긴 값만 넘긴다 (칸이 없으면 AI 쪽 기본 동작)."""
-    names = {f.name for f in fields(input_cls)}
-    return {k: v for k, v in values.items() if k in names}
 
 
 def _wake(v) -> time | None:
@@ -386,7 +374,7 @@ class RealAIGateway:
             events_tomorrow=tuple(ai.CalendarEvent(e.title, e.start, e.end, e.all_day) for e in ctx.events_tomorrow),
             routine_items=ctx.routine_items, routine_item_secs=ctx.routine_item_secs,
             allow_skip_coaching=ctx.allow_skip_coaching, settings=self._settings(ai, ctx.settings),
-            **_supported(ai.NightInput, redial_notice=ctx.redial_notice))
+            rewake_notice=ctx.redial_notice)
         return self._issue("night", build_setup("night", inp))
 
     @staticmethod
@@ -437,7 +425,7 @@ class RealAIGateway:
             weather=ai.Weather(**asdict(ctx.weather)) if ctx.weather else None, night=self._night(ai, ctx.night),
             strategy_block=ctx.strategy_block, plan=ctx.plan, already_done=ctx.already_done,
             settings=self._settings(ai, ctx.settings), snoozes_today=ctx.snoozes_today,
-            **_supported(ai.BriefingInput, redial=ctx.redial))
+            rewake=ctx.redial)
         return self._issue("briefing", build_setup("briefing", inp))
 
     def issue_coaching_token(self, ctx: CoachingContext) -> LiveToken:
@@ -471,15 +459,17 @@ class RealAIGateway:
         from ai.tasks.morning_plan import morning_plan
         return tuple(morning_plan(has_one_liner, coaching))
 
-    def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state) -> StrategyDecision:
+    def decide_strategy(self, user_id, records, today, condition, speech_style, mode, bandit_state,
+                        important_day: bool = False) -> StrategyDecision:
+        """11/30 대화 길이 밴딧(AI B37). 상태가 없거나 옛 코칭 밴딧 상태면 AI가 읽지 않고 새로 시작한다."""
         from ai.personalization.agent import decide
-        from ai.personalization.bandit import ContextualBandit
+        from ai.personalization.length_bandit import LengthBandit
         from ai.personalization.records import build_sessions
         sessions = build_sessions([asdict(s) for s in records.sessions], [asdict(s) for s in records.steps],
                                   [asdict(n) for n in records.nights])
         # 저장된 상태가 없어도 빈 Bandit을 넘긴다 — None이면 AI가 규칙으로 돌아가 학습이 한 번도 시작되지 않는다
         d = decide(user_id, sessions, today, condition=condition, speech_style=speech_style, mode=mode,
-                   bandit=ContextualBandit.from_dict(bandit_state) if bandit_state else ContextualBandit())
+                   bandit=LengthBandit.from_dict(bandit_state), important_day=important_day)
         return StrategyDecision(d.strategy.to_dict(), d.briefing_block, d.coaching_block, d.log.to_row())
 
     def compose_fortune(self, one_liner: str, tone: str, today: date, diary_text: str) -> Fortune:
@@ -514,32 +504,33 @@ class RealAIGateway:
         return raise_announced(ai_text, level)
 
     def redial_notice_announced(self, ai_text: str, kind: str) -> bool:
-        """AI 판정 함수(ai.personalization.redial.notice_announced, 11/30 요청)가 아직 없으면 서버 기본 규칙."""
-        fn = _ai_function("ai.personalization.redial", "notice_announced")
-        return fn(ai_text, kind) if fn else redial_rules.notice_said(ai_text, kind)
+        """굿나잇콜에서 다시 걸기 안내(ON/OFF)를 실제로 말했나 (AI B38 rewake_announced)."""
+        from ai.personalization.rewake import rewake_announced
+        return rewake_announced(ai_text, kind)
 
     def judge_call(self, transcript: list[dict]) -> CallJudgement:
-        """AI 판정 함수(ai.tasks.transcript.judge_call, 11/30 요청)가 아직 없으면 같은 기준의 서버 규칙."""
-        fn = _ai_function("ai.tasks.transcript", "judge_call")
-        if not fn:
-            return redial_rules.judge_call(transcript)
-        r = fn(transcript)
-        get = r.get if isinstance(r, dict) else lambda k, r=r: getattr(r, k)
-        return CallJudgement(bool(get("answered_first")), int(get("answer_count")))
+        """브리핑 통화 하나의 대답 판정 (AI B37: 글자 한 자 이상, 이어진 사용자 발화는 한 번)."""
+        from ai.tasks.transcript import answer_count, answered_first_question
+        return CallJudgement(answered_first_question(transcript), answer_count(transcript))
 
     def learn_strategy(self, bandit_state, log: StrategyLog, session: MorningSession, steps: list[SessionStep]) -> StrategyLearning:
+        """대화 길이 보상(AI B37 length_outcome): 1 = 포춘까지 마침 + 재기상·미루기(버튼·말 합)·바로 끊음 없음 / 0.5 = 마쳤지만
+        하나 이상 / 0 = 못 마침. 포춘까지 마친 세션의 브리핑 대답 횟수가 계획 질문 수 ±1을 벗어나면 학습에서 뺀다."""
         from ai.personalization.agent import learn
-        from ai.personalization.bandit import ContextualBandit
+        from ai.personalization.length_bandit import LengthBandit
         from ai.personalization.logs import DecisionLog
-        from ai.personalization.records import build_sessions
-        from ai.personalization.reward import coaching_reward
-        record = build_sessions([asdict(session)], [asdict(s) for s in steps])[0]
-        reward = coaching_reward(record)
-        if reward is None:
-            return StrategyLearning(None, None)
-        bandit = ContextualBandit.from_dict(bandit_state) if bandit_state else ContextualBandit()
-        row = {**asdict(log), "session_date": log.session_date.isoformat()}
-        return StrategyLearning(reward, bandit.to_dict() if learn(bandit, DecisionLog.from_row(row), reward) else None)
+        from ai.personalization.reward import length_outcome
+        strategy = json.loads(log.strategy) if isinstance(log.strategy, str) else (log.strategy or {})   # 저장소에 따라 JSON 글자
+        length = strategy.get("conversation_length")
+        if not length:      # 11/30 전 코칭 밴딧 로그는 대화 길이 학습에 넣지 않는다(행은 발표 분석용으로 남김)
+            return StrategyLearning(None, None, "11/30 전 코칭 전략 로그")
+        out = length_outcome(length, session.flow_completed_at is not None, session.rewake_count, session.snooze_count,
+                             session.quick_hangup_count > 0, session.answer_count)
+        if out.reward is None:
+            return StrategyLearning(None, None, out.excluded or "학습 제외")
+        bandit = LengthBandit.from_dict(bandit_state)
+        row = {k: v for k, v in asdict(log).items() if k != "excluded_reason"} | {"session_date": log.session_date.isoformat()}
+        return StrategyLearning(out.reward, bandit.to_dict() if learn(bandit, DecisionLog.from_row(row), out.reward) else None)
 
     def learn_wake(self, state, context_key, start_level, received_level, confirmed) -> dict | None:
         from ai.personalization.wake_volume import WakeLadder, learn_wake

@@ -59,7 +59,8 @@ def call_end(session_id: str, body: CallEndIn, user_id: str = Depends(current_us
              svc: MorningService = Depends(morning_service)):
     """모닝콜 통화 한 번이 끝날 때마다 (11/30). 첫 질문에 대답하기 전에 사용자가 직접 끊었으면 바로 끊음으로 기록하고,
     다시 걸기가 켜진 사용자면 redial_at(5분 뒤)을 준다. 세션 종료(/end)는 지금처럼 따로 부른다."""
-    r = svc.call_end(user_id, session_id, body.reason, [t.model_dump() for t in body.transcript] if body.transcript is not None else None)
+    r = svc.call_end(user_id, session_id, body.reason, [t.model_dump() for t in body.transcript] if body.transcript is not None else None,
+                     body.call)
     return CallEndOut(session=SessionOut.model_validate(r.session), quick_hangup=r.quick_hangup, redial_at=r.redial_at)
 
 

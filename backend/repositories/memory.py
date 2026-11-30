@@ -463,17 +463,21 @@ class MemoryPersonalizationRepository:
 
     def list_unrewarded_logs(self, user_id, since, until):
         found = [l for l in self.logs.values() if l.user_id == user_id and l.session_id and l.reward is None
+                 and not l.excluded_reason
                  and since <= l.session_date <= until]
         return sorted(found, key=lambda l: (l.session_date, l.created_at))
 
     def set_reward(self, log_id, reward):
         self.logs[log_id] = replace(self.logs[log_id], reward=reward)
 
+    def exclude_strategy_log(self, log_id, reason):
+        self.logs[log_id] = replace(self.logs[log_id], excluded_reason=reason)
+
     def get_bandit_state(self, state_key):
         return self.bandit.get(state_key)
 
     def save_bandit_state(self, state_key, state, user_id=None):
-        ok = (state_key in ("global", "wake:global") and user_id is None) or              (user_id is not None and state_key in (f"user:{user_id}", f"wake:user:{user_id}"))
+        ok = (state_key in ("global", "wake:global") and user_id is None) or              (user_id is not None and state_key in (f"user:{user_id}", f"wake:user:{user_id}", f"length:user:{user_id}"))
         if not ok:
             raise ValidationFailed(f"학습 상태 키가 올바르지 않아요: {state_key}")    # CHECK rs_bandit_state_key
         self.bandit[state_key] = state

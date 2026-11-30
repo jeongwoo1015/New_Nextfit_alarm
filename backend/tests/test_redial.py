@@ -38,8 +38,8 @@ def setting(repos):
     return repos.users.get_setting(USER_A)
 
 
-def call_end(client, v, reason="USER", transcript=(ASK,)):
-    body = {"reason": reason} | ({"transcript": list(transcript)} if transcript is not None else {})
+def call_end(client, v, reason="USER", transcript=(ASK,), call="BRIEFING"):
+    body = {"reason": reason, "call": call} | ({"transcript": list(transcript)} if transcript is not None else {})
     return client.post(url(v, "/call-end"), json=body, headers=H)
 
 
@@ -50,8 +50,10 @@ def turn_on(client, repos):
 # ---------- 대답 판정 ----------
 def test_judge_call_counts_answers_after_first_ai_turn():
     hello = {"role": "user", "text": "여보세요"}
-    j = redial_rules.judge_call([hello, ASK, {"role": "user", "text": " 음 "}, ANSWER, {"role": "user", "text": "네 일어났어요"}])
-    assert (j.answered_first, j.answer_count) == (True, 2)                     # 넥스티 전 발화·1글자는 대답 아님
+    j = redial_rules.judge_call([hello, ASK, {"role": "user", "text": " 음 "}, ANSWER, ASK, {"role": "user", "text": "..."},
+                                 {"role": "user", "text": "네"}])
+    assert (j.answered_first, j.answer_count) == (True, 2)       # AI 기준: 넥스티 전 발화는 아님, 한 글자도 대답, 이어진 발화는 한 번
+    assert redial_rules.judge_call([hello, ASK, {"role": "user", "text": "…"}]).answered_first is False   # 글자 없는 소리는 대답 아님
     assert redial_rules.judge_call([hello]).answered_first is False             # 넥스티가 말하기 전에 끊음
     assert redial_rules.judge_call([]).answered_first is False
 
@@ -184,3 +186,13 @@ def test_no_change_for_three_sessions_after_switch(client, morning, repos, clock
     client.post(url(v, "/wake-check"), headers=H)
     call_end(client, v, transcript=[ASK, ANSWER])
     assert setting(repos).redial_mode == "OFF"                                 # 이제 3개 연속 확인
+
+
+def test_only_briefing_call_is_judged(client, morning, repos):
+    """AI B37: 바로 끊음·대답 횟수는 브리핑 통화만 센다(코칭·포춘 통화에서 끊은 것은 바로 끊음이 아님)."""
+    v = start(client, morning).json()
+    r = call_end(client, v, transcript=(ASK,), call="COACHING")
+    assert r.status_code == 200 and r.json()["quick_hangup"] is False
+    assert r.json()["session"]["answer_count"] is None and r.json()["session"]["last_call_end_reason"] == "USER"
+    assert call_end(client, v, transcript=(ASK, ANSWER), call="BRIEFING").json()["session"]["answer_count"] == 1
+    assert client.post(url(v, "/call-end"), json={"reason": "USER"}, headers=H).status_code == 422   # call 필수

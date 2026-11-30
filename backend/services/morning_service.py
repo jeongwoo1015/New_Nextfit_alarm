@@ -64,9 +64,9 @@ def fortune_based_on(source: str | None, night) -> str:
 
 
 def bandit_key(user_id: str) -> str:
-    """대화 길이 밴딧 학습 상태 키: 사용자별(AI B27 그대로). 11/30 선택지가 바뀌어 예전 코칭 강도 상태는 AI가 읽지 않고
-    새로 시작한다(행은 발표 분석용으로 남김). 기상 볼륨은 'wake:user:{id}'로 따로 저장한다(wake_service)."""
-    return f"user:{user_id}"
+    """대화 길이 밴딧 학습 상태 키 (11/30): 사용자별 'length:user:{id}'. 옛 코칭 강도 상태 'user:{id}'는 읽지도 쓰지도 않고
+    발표 분석용으로 그대로 남긴다(같은 키에 저장하면 덮어써지므로 키를 나눴다). 기상 볼륨은 'wake:user:{id}'(wake_service)."""
+    return f"length:user:{user_id}"
 
 
 STRATEGY_CATCH_UP_DAYS = 7      # 지난 며칠의 보상을 다음 알람 때 매기는지
@@ -168,15 +168,19 @@ class MorningService:
             s = self.r.sessions.update_session(user_id, session_id, {"redial_status": "CANCELED"})
         return s
 
-    def call_end(self, user_id: str, session_id: str, reason: str, transcript: list[dict] | None) -> CallEndResult:
-        """모닝콜 통화 한 번이 끝날 때마다 (11/30). 대답 횟수를 더하고, 첫 질문에 대답하기 전에 사용자가 직접 끊었으면
-        바로 끊음으로 센다(transcript가 없으면 세지 않음). 다시 걸기가 켜진 사용자면 5분 뒤 한 번 다시 걸도록 예약한다
-        (알람마다 1회, 다시 건 통화에서 또 끊으면 그날은 끝). 끝나면 다시 걸기 모드를 다시 본다."""
+    def call_end(self, user_id: str, session_id: str, reason: str, transcript: list[dict] | None,
+                 call: str = "BRIEFING") -> CallEndResult:
+        """모닝콜 통화 한 번이 끝날 때마다 (11/30). 브리핑 통화(다시 건 통화 포함)만 대답 횟수를 더하고, 첫 질문에 대답하기 전에
+        사용자가 직접 끊었으면 바로 끊음으로 센다(transcript가 없으면 세지 않음, 코칭·포춘 통화는 판정하지 않음 — AI B37).
+        다시 걸기가 켜진 사용자면 5분 뒤 한 번 다시 걸도록 예약한다(알람마다 1회, 다시 건 통화에서 또 끊으면 그날은 끝).
+        끝나면 다시 걸기 모드를 다시 본다."""
         if reason not in codes.CALL_END_REASONS:
             raise ValidationFailed(f"reason은 {'/'.join(codes.CALL_END_REASONS)} 중 하나예요")
+        if call not in codes.CALL_KINDS:
+            raise ValidationFailed(f"call은 {'/'.join(codes.CALL_KINDS)} 중 하나예요")
         s = self._session(user_id, session_id)
         judged = None
-        if transcript is not None:
+        if transcript is not None and call == "BRIEFING":
             try:
                 judged = self.ai.judge_call(transcript)
             except Exception as e:   # noqa: BLE001 — 판정을 못 하면 바로 끊음으로 세지 않는다
@@ -281,10 +285,7 @@ class MorningService:
         if s.snooze_count >= codes.SNOOZE_MAX_PER_ALARM:
             raise Conflict(f"이 알람은 더 미룰 수 없어요(알람마다 {codes.SNOOZE_MAX_PER_ALARM}번까지).", "SNOOZE_LIMIT")
         count = self.r.sessions.add_snooze(user_id, session_id)
-        changes = {"snoozed_until": until, "wake_success": False}
-        if minutes_later is not None or at_time is not None:   # 말로 미루기(AI reschedule_alarm)는 인자를 보낸다, 버튼은 안 보냄
-            changes["voice_snooze_count"] = s.voice_snooze_count + 1      # 11/30 대화 길이 보상 0.5 조건
-        self.r.sessions.update_session(user_id, session_id, changes)
+        self.r.sessions.update_session(user_id, session_id, {"snoozed_until": until, "wake_success": False})
         self._fail_wake_today(user_id, s.session_date)
         return SnoozeResult(count, self.snoozes_today(user_id, s.session_date), until)
 
@@ -355,7 +356,7 @@ class MorningService:
         보상·준수 확인(대답 횟수)은 AI가 세션 기록으로 정한다. 실패해도 아침 흐름은 이어진다."""
         try:
             lg = self.r.personalization.get_session_strategy_log(user_id, session_id)
-            if not lg or lg.reward is not None:
+            if not lg or lg.reward is not None or lg.excluded_reason:
                 return False
             s = self.r.sessions.get_session(user_id, session_id)
             if not s:
@@ -363,6 +364,9 @@ class MorningService:
             res = self.ai.learn_strategy(self.r.personalization.get_bandit_state(bandit_key(user_id)), lg, s,
                                          self.r.sessions.list_steps(user_id, s.session_id))
             if res.reward is None:
+                if res.excluded:      # 학습에서 뺀 세션: 사유를 남기고 다시 매기지 않는다
+                    log.info("대화 길이 학습 제외 user=%s session=%s: %s", user_id, session_id, res.excluded)
+                    self.r.personalization.exclude_strategy_log(lg.log_id, res.excluded)
                 return False
             self.r.personalization.set_reward(lg.log_id, res.reward)
             if res.state is not None:
@@ -429,12 +433,21 @@ class MorningService:
             setting = self.r.users.get_setting(user_id)
             d = self.ai.decide_strategy(user_id, records, s.session_date, night.condition_label if night else None,
                                         setting.personality if setting else None, self.mode,   # AI B17: 성격 값을 넘겨도 된다
-                                        self.r.personalization.get_bandit_state(bandit_key(user_id)))
+                                        self.r.personalization.get_bandit_state(bandit_key(user_id)),
+                                        important_day=self._important_day(user_id, s.session_date))
             self.r.personalization.save_strategy_log(user_id, s.session_id, d.log_row)
             return d.briefing_block, d.coaching_block
         except AppError as e:
             log.warning("개인화 전략 결정 실패 user=%s: %s", user_id, e.message)
             return "", ""
+
+    def _important_day(self, user_id: str, day) -> bool:
+        """그날 기상 볼륨 결정의 중요한 날(AI B37: 같은 값을 넘긴다). 중요한 날은 대화 길이를 탐색하지 않는다."""
+        try:
+            row = self.r.personalization.get_wake_log(user_id, day)
+            return bool(((row or {}).get("prefs") or {}).get("important_day"))
+        except Exception:   # noqa: BLE001 — 모르면 평소처럼(탐색 허용)
+            return False
 
     # ---------- 오늘의 포춘 (CONTRACTS B13, 11/10 결정) ----------
     def prepare_fortune(self, user_id: str, session_id: str) -> MorningSession:

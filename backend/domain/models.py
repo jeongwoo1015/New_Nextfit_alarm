@@ -199,8 +199,7 @@ class MorningSession:
     auto_connected: bool = False           # 이 알람을 3번 미룬 뒤 자동 연결로 시작 (11/27 DB, 기상 볼륨 학습 제외)
     flow_completed_at: datetime | None = None  # 포춘까지 모닝콜을 끝까지 마친 시각 (11/27 DB, 리포트 기상 성공 기준)
     # 11/30 대화 길이 밴딧 보상·바로 끊으면 다시 걸기 (DB 칸 추가 요청)
-    voice_snooze_count: int = 0            # 그중 말로 미룬 횟수 (보상 0.5 조건, 버튼 미루기는 받기 전이라 세지 않음)
-    answer_count: int | None = None        # 사용자가 대답한 횟수 (통화 종료 보고의 transcript로 셈, 통화가 여러 번이면 합계)
+    answer_count: int | None = None        # 브리핑 통화에서 사용자가 대답한 횟수 (통화 종료 보고의 transcript로 셈, 다시 건 통화와 합계)
     quick_hangup_count: int = 0            # 첫 질문에 대답하기 전에 사용자가 직접 끊은 횟수
     last_call_end_reason: str | None = None  # 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED
     redial_status: str | None = None       # 다시 걸기 SCHEDULED / CONNECTED / CANCELED (알람마다 1회, NULL = 안 함)
@@ -270,6 +269,7 @@ class StrategyLog:
     prompt_version: str | None = None
     reward: float | None = None
     error: str | None = None
+    excluded_reason: str | None = None     # 11/30 학습에서 뺀 이유(고른 길이와 대답 횟수가 ±1을 벗어남 등). 있으면 다시 매기지 않는다
     created_at: datetime | None = None
 
 
