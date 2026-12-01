@@ -8,6 +8,7 @@ import com.example.respeclive.MainActivity
 import com.example.respeclive.data.Alarm
 import com.example.respeclive.data.AlarmRepository
 import com.example.respeclive.data.AlarmType
+import com.example.respeclive.data.RedialStore
 import com.example.respeclive.data.WakeOverrides
 import java.util.Calendar
 
@@ -33,6 +34,9 @@ object AlarmScheduler {
     private const val SNOOZE_REQUEST_BASE = 100_000   // 스누즈는 정규 알람과 다른 요청 코드 (서로 덮어쓰지 않게)
     private const val REDIAL_REQUEST_BASE = 200_000   // 다시 걸기도 따로 (미루기 예약을 덮어쓰지 않게)
     const val SNOOZE_MINUTES = 5
+    // 미루기 예약 기록 (재부팅하면 AlarmManager 예약이 사라져서 BootReceiver가 이걸로 다시 예약). 알람 id마다 시각·표시 문구
+    private const val SNOOZE_PREFS = "snooze"
+    private const val SNOOZE_SLACK_MS = 60_000L
 
     /**
      * 다음 울릴 시각 (켜진 요일 중 지금 이후 가장 가까운 시각).
@@ -78,13 +82,27 @@ object AlarmScheduler {
 
     /** "5분 뒤 다시 울리기". 알람 id는 그대로라 다시 울리면 같은 서버 세션을 받음 */
     fun scheduleSnooze(context: Context, alarmId: Int, label: String, minutes: Int = SNOOZE_MINUTES) {
-        val trigger = System.currentTimeMillis() + minutes * 60_000L
-        setAlarm(context, SNOOZE_REQUEST_BASE + alarmId.coerceAtLeast(0), alarmId, AlarmType.WAKE, label, trigger)
+        scheduleSnoozeAt(context, alarmId, label, System.currentTimeMillis() + minutes * 60_000L)
     }
 
     /** 말로 미루기: 정해진 시각에 오늘 한 번만 다시 울림 (버튼 미루기와 같은 자리를 써서 둘 중 마지막 것만 남음) */
     fun scheduleSnoozeAt(context: Context, alarmId: Int, label: String, triggerMillis: Long) {
+        snoozePrefs(context).edit().putLong("at_$alarmId", triggerMillis).putString("label_$alarmId", label).apply()
         setAlarm(context, SNOOZE_REQUEST_BASE + alarmId.coerceAtLeast(0), alarmId, AlarmType.WAKE, label, triggerMillis)
+    }
+
+    /** 모닝콜 알람이 울림: 그 알람의 미루기 시각이 됐으면 기록을 지움 (정규 알람이 먼저 울린 것이면 미루기는 남겨 둠) */
+    fun snoozeFired(context: Context, alarmId: Int) {
+        val p = snoozePrefs(context)
+        val at = p.getLong("at_$alarmId", 0L)
+        if (at > 0 && at <= System.currentTimeMillis() + SNOOZE_SLACK_MS) forgetSnooze(context, alarmId)
+    }
+
+    private fun snoozePrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(SNOOZE_PREFS, Context.MODE_PRIVATE)
+
+    private fun forgetSnooze(context: Context, alarmId: Int) {
+        snoozePrefs(context).edit().remove("at_$alarmId").remove("label_$alarmId").apply()
     }
 
     /** 바로 끊으면 다시 걸기 (11/30): 서버가 정한 시각에 한 번. 울리면 받기 없이 모닝콜 연결 */
@@ -94,6 +112,18 @@ object AlarmScheduler {
 
     fun cancelRedial(context: Context, alarmId: Int) {
         cancelRequest(context, REDIAL_REQUEST_BASE + alarmId.coerceAtLeast(0))
+    }
+
+    /**
+     * 알람을 지울 때(삭제·로그아웃·탈퇴·다른 기기에서 삭제): 정규 알람과 그 알람의 미루기·다시 걸기 예약까지 지움.
+     * 다시 걸기는 서버에 알리지 않음 (다음 모닝콜 세션이 시작되면 서버가 남은 예약을 취소함).
+     * 시각만 바꿀 때는 미루기를 남겨야 하므로 cancel을 씀
+     */
+    fun cancelAll(context: Context, id: Int) {
+        cancel(context, id)
+        cancelRequest(context, SNOOZE_REQUEST_BASE + id.coerceAtLeast(0))
+        forgetSnooze(context, id)
+        RedialStore.forget(context, id)
     }
 
     fun cancel(context: Context, id: Int) {
@@ -115,6 +145,25 @@ object AlarmScheduler {
 
     fun rescheduleAll(context: Context) {
         AlarmRepository.alarms.forEach { schedule(context, it) }
+    }
+
+    /**
+     * 재부팅·시간 변경 뒤 미루기 다시 예약 (BootReceiver가 rescheduleAll 다음에 부름).
+     * 폰이 꺼진 동안 시각이 지났으면 정규 알람처럼 울리지 않고 기록만 지움
+     */
+    fun restoreSnoozes(context: Context) {
+        val p = snoozePrefs(context)
+        val now = System.currentTimeMillis()
+        p.all.keys.filter { it.startsWith("at_") }.forEach { key ->
+            val id = key.removePrefix("at_").toIntOrNull() ?: return@forEach
+            val at = p.getLong(key, 0L)
+            val label = p.getString("label_$id", null)
+            if (at > now && label != null && AlarmRepository.get(id) != null) {
+                setAlarm(context, SNOOZE_REQUEST_BASE + id.coerceAtLeast(0), id, AlarmType.WAKE, label, at)
+            } else {
+                forgetSnooze(context, id)
+            }
+        }
     }
 
     /** 테스트용: N초 뒤 모닝콜 (저장되지 않음) */

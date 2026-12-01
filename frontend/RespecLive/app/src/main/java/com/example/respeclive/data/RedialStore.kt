@@ -31,6 +31,30 @@ object RedialStore {
         prefs(context.applicationContext).edit().clear().apply()
     }
 
+    /** 재부팅·시간 변경 뒤 다시 예약. 폰이 꺼진 동안 시각이 지났으면 울리지 않고 기록만 지움 (서버는 다음 세션 시작 때 취소) */
+    fun restore(context: Context) {
+        val app = context.applicationContext
+        val p = prefs(app)
+        if (!p.contains(KEY_AT)) return
+        val alarmId = p.getInt(KEY_ALARM, -1)
+        val atMs = p.getLong(KEY_AT, 0L)
+        if (atMs > System.currentTimeMillis() && AlarmRepository.get(alarmId) != null) {
+            val cal = Calendar.getInstance().apply { timeInMillis = atMs }
+            AlarmScheduler.scheduleRedial(app, alarmId, Alarm.timeLabelOf(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)), atMs)
+        } else {
+            p.edit().clear().apply()
+        }
+    }
+
+    /** 알람을 지움(삭제·로그아웃·탈퇴): 그 알람의 다시 걸기를 기기에서만 지움 (로그아웃 뒤엔 서버에 알릴 수 없고, 서버는 다음 세션 시작 때 취소) */
+    fun forget(context: Context, alarmId: Int) {
+        val app = context.applicationContext
+        val p = prefs(app)
+        if (!p.contains(KEY_AT) || p.getInt(KEY_ALARM, -1) != alarmId) return
+        p.edit().clear().apply()
+        AlarmScheduler.cancelRedial(app, alarmId)
+    }
+
     /** 다시 걸 시각 전에 다른 모닝콜 알람이 울림: 로컬 알람을 지우고 서버에 취소를 알림 (그 알람의 1회는 쓴 것) */
     fun cancel(context: Context) {
         val app = context.applicationContext

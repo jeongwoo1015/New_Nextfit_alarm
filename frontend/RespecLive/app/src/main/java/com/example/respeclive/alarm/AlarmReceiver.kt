@@ -29,6 +29,7 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         // 다시 걸기가 울렸으면 예약 기록만 지우고, 그 전에 다른 모닝콜 알람이 울렸으면 다시 걸기를 취소 (다음 알람 우선, 11/30)
         if (redial) RedialStore.fired(context) else RedialStore.cancel(context)
+        AlarmScheduler.snoozeFired(context, id)
         AlarmNotifier.show(context, id, type, label, redial)
     }
 }
