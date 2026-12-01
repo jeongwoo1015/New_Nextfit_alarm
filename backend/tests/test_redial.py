@@ -196,3 +196,16 @@ def test_only_briefing_call_is_judged(client, morning, repos):
     assert r.json()["session"]["answer_count"] is None and r.json()["session"]["last_call_end_reason"] == "USER"
     assert call_end(client, v, transcript=(ASK, ANSWER), call="BRIEFING").json()["session"]["answer_count"] == 1
     assert client.post(url(v, "/call-end"), json={"reason": "USER"}, headers=H).status_code == 422   # call 필수
+
+
+def test_done_is_normal_end_never_quick_hangup(client, morning, repos):
+    """12/1 DONE = 순서대로 다음 통화로 넘어감. 받아쓰기에서 대답이 빠져도 바로 끊음이 아니고 다시 걸기도 예약하지 않는다.
+    브리핑이면 대답 횟수는 센다."""
+    turn_on(client, repos)
+    v = start(client, morning).json()
+    r = call_end(client, v, reason="DONE", transcript=(ASK,))                    # 대답이 받아쓰기에서 빠진 정상 종료
+    assert r.status_code == 200 and r.json()["quick_hangup"] is False and r.json()["redial_at"] is None
+    got = r.json()["session"]
+    assert (got["quick_hangup_count"], got["redial_status"], got["last_call_end_reason"]) == (0, None, "DONE")
+    assert call_end(client, v, reason="DONE", transcript=(ASK, ANSWER)).json()["session"]["answer_count"] == 1
+    assert call_end(client, v, reason="USER", transcript=(ASK,)).json()["quick_hangup"] is True   # 직접 끊으면 그대로 바로 끊음

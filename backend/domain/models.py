@@ -201,7 +201,7 @@ class MorningSession:
     # 11/30 대화 길이 밴딧 보상·바로 끊으면 다시 걸기 (DB 칸 추가 요청)
     answer_count: int | None = None        # 브리핑 통화에서 사용자가 대답한 횟수 (통화 종료 보고의 transcript로 셈, 다시 건 통화와 합계)
     quick_hangup_count: int = 0            # 첫 질문에 대답하기 전에 사용자가 직접 끊은 횟수
-    last_call_end_reason: str | None = None  # 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED
+    last_call_end_reason: str | None = None  # 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED / DONE(정상 종료, 12/1)
     redial_status: str | None = None       # 다시 걸기 SCHEDULED / CONNECTED / CANCELED (알람마다 1회, NULL = 안 함)
     redial_at: datetime | None = None      # 다시 걸 시각 (바로 끊은 뒤 5분)
 

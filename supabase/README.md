@@ -26,6 +26,7 @@
 | (16) | `16_session_flow.sql` | 모닝 세션에 모닝콜에서 말한 잠든 시각(reported_bedtime), 자동 연결 여부(auto_connected), 포춘까지 마친 시각(flow_completed_at). 01을 이 변경 전에 실행한 DB에만 적용 |
 | (17) | `17_game_winner.sql` | 단계에 끝말잇기 승패(game_winner: USER / NEXTY). 01을 이 변경 전에 실행한 DB에만 적용 |
 | (18) | `18_length_redial.sql` | 대화 길이 밴딧 학습 상태 키(length:user), 바로 끊으면 다시 걸기(세션 answer_count·quick_hangup_count·last_call_end_reason·redial_status·redial_at, 설정 redial_* 4칸), 전략 로그 excluded_reason. 01을 이 변경 전에 실행한 DB에만 적용, 서버 배포 전에 실행 |
+| (19) | `19_end_reason_done.sql` | 세션 통화 종료 이유(last_call_end_reason)에 DONE(순서대로 넘어가거나 끝까지 마침) 추가. 01을 이 변경 전에 실행한 DB에만 적용, 서버 배포 전에 실행 |
 
 ## 구조 요약
 - 앱은 DB에 직접 접근하지 않고 FastAPI 서버를 거칩니다. 서버는 service_role 키를 쓰고, 로그인 토큰의 user_id를 코드에서 확인합니다.
