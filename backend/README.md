@@ -35,11 +35,13 @@
 | `GET /night/records/{id}` · `GET /night/records?record_date=` | 밤 기록·일기 | 추출 결과, 하루 한정 변경, 목소리 서명 URL |
 | `PUT /night/records/{id}/voice` | 굿나잇콜 | 목소리 m4a를 본문 그대로(`Content-Type: audio/mp4`, 10MB 이하) |
 | `PATCH /night/records/{id}/voice-text` | 굿나잇콜 | 목소리 업로드 뒤 기기에서 받아쓴 '내일의 한마디' `{text}`(500자 이하, 빈 글 = 비우기). 목소리를 다시 올리면 비워지므로 다시 보낸다. 목소리가 없으면 409 `VOICE_NOT_UPLOADED` |
-| `POST /morning/sessions` | 알람 울림 | `{alarm_id}` → 오늘 세션 만들기(하루 한정 변경 반영) 또는 기존 세션(재연결). 응답 뒤 백그라운드에서 오늘의 포춘 문장을 만들어 세션에 저장. 이 응답에만 `morning_plan`(아침 순서표, AI B15)과 스트레칭 알람이면 `stretch_routines`(부위 12개 루틴, 루틴마다 4단계 180초, 부위를 아직 고를 수 있을 때만, AI B17)이 들어 있다. 처음 만들 때 그날 강도(`applied_intensity`, 자동 강도 반영)를 정해 저장. 굿나잇콜 알람이면 409 `NOT_WAKE_ALARM` |
+| `POST /morning/sessions` | 알람 울림 | `{alarm_id}` → 오늘 세션 만들기(하루 한정 변경 반영) 또는 기존 세션(재연결). 응답 뒤 백그라운드에서 오늘의 포춘 문장을 만들어 세션에 저장. 이 응답에만 `morning_plan`(아침 순서표, AI B15)과 스트레칭 알람이면 `stretch_routines`(부위 12개 루틴, 루틴마다 4단계 180초, 부위를 아직 고를 수 있을 때만, AI B17)이 들어 있다. 처음 만들 때 그날 강도(`applied_intensity` = 설정 강도 그대로, 11/30 자동 올리기 폐기)를 저장. 굿나잇콜 알람이면 409 `NOT_WAKE_ALARM`. 바로 끊은 뒤 서버가 예약한 다시 걸기로 울렸으면 `{alarm_id, "redial": true}`(11/30). 그 밖의 시작은 오늘 예약된 다시 걸기를 취소 |
+| `POST /morning/sessions/{id}/call-end` | 모닝콜 | 통화 한 번이 끝날 때마다(11/30) `{"reason": "USER"\|"ERROR"\|"INTERRUPTED"\|"DONE", "call": "BRIEFING"\|"FORTUNE"\|"COACHING", "transcript": [...]}`. USER = 종료 버튼·뒤로 가기, ERROR = 연결 오류, INTERRUPTED = 전화 수신 등, DONE = 순서대로 다음 통화로 넘어가거나 끝까지 마침(12/1, 정상 종료라 바로 끊음으로 보지 않고 다시 걸기도 예약하지 않음, 브리핑이면 대답 횟수는 셈). `call`(필수) = 끝난 통화 종류, 바로 끊음·대답 횟수는 `BRIEFING`(다시 건 통화 포함)만 센다(AI B37). 바로 끊어도 transcript를 꼭 보낸다(없으면 바로 끊음으로 세지 않음). 응답 `session`·`quick_hangup`·`redial_at` — `redial_at`이 있으면 앱이 그 시각(5분 뒤)에 알람을 예약하고, 울리면 받기 없이 모닝콜 연결. 세션 종료 `/end`는 지금처럼 따로 |
+| `POST /morning/sessions/{id}/redial/cancel` | 모닝콜 | 다시 걸 시각 전에 사용자가 직접 모닝콜을 시작하는 등으로 예약을 취소했을 때(다른 알람이 울리면 서버가 알아서 취소). 그 알람의 1회는 쓴 것 |
 | `POST /morning/sessions/{id}/rewake` · `/response` | 모닝콜 | 8초 무응답 재기상(AI 음악) 횟수 +1 / 첫 음성 응답 시각(= 기상 성공 시각) |
-| `POST /morning/sessions/{id}/snooze` | 모닝콜 | 미루기. 버튼은 본문 없이(5분), 말로 미루기(AI `reschedule_alarm`)는 `{"minutes_later": 1~60}` 또는 `{"at_time": "HH:MM"}`(오늘, 60분 안). 응답 `snooze_count`·`snoozes_today`·`snoozed_until` → 앱이 그 시각에 한 번 다시 예약. 버튼·말 합쳐 알람(세션)마다 3번(넘으면 409 `SNOOZE_LIMIT`, 11/26). 다시 울리면 `POST /morning/sessions`로 같은 세션이고, 3번 다 미룬 알람이 다시 울리면 앱이 자동 연결하며 서버는 그 세션을 `auto_connected`로 남긴다(기상 볼륨 학습 제외). 미루면 그날 `wake_success`는 실패(11/24 AI B25, 자동 강도용). 볼륨 학습에는 영향 없음(11/26 AI B28) |
+| `POST /morning/sessions/{id}/snooze` | 모닝콜 | 미루기. 버튼은 본문 없이(5분), 말로 미루기(AI `reschedule_alarm`)는 `{"minutes_later": 1~60}` 또는 `{"at_time": "HH:MM"}`(오늘, 60분 안). 응답 `snooze_count`·`snoozes_today`·`snoozed_until` → 앱이 그 시각에 한 번 다시 예약. 버튼·말 합쳐 알람(세션)마다 3번(넘으면 409 `SNOOZE_LIMIT`, 11/26). 다시 울리면 `POST /morning/sessions`로 같은 세션이고, 3번 다 미룬 알람이 다시 울리면 앱이 자동 연결하며 서버는 그 세션을 `auto_connected`로 남긴다(기상 볼륨 학습 제외). 미루면 그날 `wake_success`는 실패(11/24 AI B25). 볼륨 학습에는 영향 없음(11/26 AI B28). 대화 길이 보상 0.5 조건의 미루기는 버튼·말 합친 이 횟수(11/30 AI 기준) |
 | `POST /morning/sessions/{id}/wake-check` | 브리핑 | 확인 멘트(2~3개)를 모두 마침 — 브리핑 Live의 `wake_check_done`을 앱이 전달. 이때 기상 성공 판정 |
-| `POST /morning/sessions/{id}/wake-volume` | 모닝콜 | 기상 볼륨 결과 `{"start_level": 1~5, "received_level": 1~5 \| null}` (`received_level` = 받기·미루기·끄기를 누른 순간의 단계, 반응 없이 꺼졌으면 null). 그날 처음 보고한 세션만 기록하고 바로 한 번 학습(11/26 AI B28). 자동 연결 세션은 409 `AUTO_CONNECTED` |
+| `POST /morning/sessions/{id}/wake-volume` | 모닝콜 | 기상 볼륨 결과 `{"start_level": 1~5, "received_level": 1~5 \| null}` (`received_level` = 받기·미루기·끄기를 누른 순간의 단계, 반응 없이 꺼졌으면 null). 그날 처음 보고한 세션만 기록하고 바로 한 번 학습(11/26 AI B28). 자동 연결 세션(3번 미룬 뒤, 다시 걸기 11/30)은 409 `AUTO_CONNECTED` |
 | `POST /morning/sessions/{id}/complete` | 종료 | 포춘까지 모닝콜의 모든 순서를 끝까지 마쳤을 때 한 번(중간에 끊었으면 부르지 않음). `flow_completed_at` 기록 = 리포트 기상 성공(11/26). 다시 불러도 처음 시각 유지 |
 | `PUT /morning/sessions/{id}/bedtime` | 모닝콜 | 모닝콜에서 말한 어젯밤 잠든 시각(AI `report_bedtime`) `{"bed_time": "HH:MM"}`. 정오 이후 = 전날 밤, 정오 전 = 그날 새벽으로 날짜를 붙여 `reported_bedtime`에 저장, 리포트 취침 시각을 덮어씀. 지금보다 뒤면 422 `BEDTIME_INVALID` |
 | `PUT /morning/sessions/{id}/steps/{n}/score` | 게임 | 게임 기록 `{"score": 주고받은 횟수}`(앱이 셈, 이어 하기로 다시 보내면 바뀜). 게임(QUIZ) 세션만, 아니면 422 `NOT_GAME_SESSION`. 응답 `best_score`(같은 게임 최고 기록)·`is_best`. 말한 단어는 서버에 저장하지 않음(기기에만, 11/23). 끝말잇기는 승패 `winner`("USER"/"NEXTY", 승패가 안 난 판은 안 보냄)를 함께 받아 저장하고 응답 `user_wins` = 넥스티를 이긴 누적 횟수(같은 세션은 한 번, 끝말잇기가 아니면 null, 11/28). 끝말잇기가 아닌데 `winner`를 보내면 422 `NOT_WORDCHAIN`. DB `rs_session_step.game_winner` 필요(backend-db 요청) |
@@ -150,7 +152,7 @@ AI를 쓸 수 없으면 사용자 값 → 직전 단계 → 1단계로 울리고
 
 ## 기상 성공 기준 (11/01 팀 확정, 11/24 미루기 규칙 변경, 11/26 리포트 기준 변경)
 **리포트·일기의 기상 성공(11/26 회의)** = 포춘까지 모닝콜을 끝까지 마친 세션(`flow_completed_at`, 앱이 `POST .../complete`로 알림). 미뤘어도 끝까지 마쳤으면 성공, 확인 멘트를 마쳤어도 중간에 끊으면 실패.
-아래 `wake_success`(확인 멘트 기준)는 자동 강도 계산(AI `today_intensity`)과 AI 입력에 그대로 쓴다.
+아래 `wake_success`(확인 멘트 기준)는 AI 입력에 그대로 쓴다(자동 강도 계산은 11/30 폐기).
 
 브리핑 전 확인 멘트 2~3개(예: "잘 주무셨어요?")에 모두 응답했고, 그때까지 ① 스누즈("5분 뒤 다시 울리기")를 한 번도 하지 않았고
 ② 8초 무응답으로 AI 재기상 음악이 한 번도 나오지 않았으면 성공. 기상 성공 시각은 첫 응답(`first_response_at`).
@@ -159,6 +161,27 @@ AI를 쓸 수 없으면 사용자 값 → 직전 단계 → 1단계로 울리고
 `POST .../snooze`를 받으면 그날 모든 세션의 `wake_success`를 False로 되돌리고, 그 뒤에 확인 멘트를 마친 그날 세션도 실패로 판정한다.
 실패해도 브리핑·루틴은 그대로 진행한다. 확인 멘트를 끝내지 못한 채 세션이 끝나면 실패(기본값 FALSE)로 남는다.
 DB에 `rs_morning_session.snooze_count`, `wake_checked_at` 컬럼이 필요하다(backend-db에 요청).
+
+## 대화 길이 밴딧·바로 끊으면 다시 걸기 (11/30 결정)
+
+- **말 강도**: 사용자 설정값 고정. `auto_intensity`는 예전 앱이 보내도 받기만 하고 쓰지 않는다(칸 삭제는 발표 뒤).
+- **대화 길이 밴딧**(짧게/기본/길게, AI): 학습 단위 = 세션(알람 하나, 미루기·다시 걸기·낮잠 포함). 세션마다 전략 로그 1개,
+  재연결·미루기·다시 걸기는 처음 정한 길이를 다시 쓴다. 보상(AI `length_outcome`) 1 = 포춘까지 마침 + 재기상·미루기(버튼·말 합)·바로 끊음 없음 /
+  0.5 = 마쳤지만 그중 하나 이상 / 0 = 못 마침. 포춘까지 마친 세션의 브리핑 대답 횟수가 계획 질문 수 ±1을 벗어나면 학습 제외
+  (사유는 `rs_strategy_log.excluded_reason`, 다시 매기지 않음). 11/30 전 코칭 밴딧 로그는 넣지 않는다.
+  보상은 `/end` 때 매기되, 미루기·다시 걸기로 다시 울릴 예정이면 그 뒤로 미룬다. 결정은 `LengthBandit`(그날 볼륨 결정의
+  `important_day`면 탐색 안 함). 학습 상태 키는 **`length:user:{id}`**(11/30 B안: 옛 코칭 상태 `user:{id}` 행은 읽지도 쓰지도 않고 발표 분석용으로 남김).
+- **바로 끊음**: 첫 질문에 대답하기 전에 사용자가 직접 끊음(`call-end` reason USER). 서버가 브리핑 통화의 transcript로 판정(AI 기준, 11/30) —
+  넥스티 첫 발화 뒤 사용자 발화(글자 한 자 이상, "네"도 대답, 이어진 발화는 한 번)가 있으면 대답함. AI `answered_first_question`·`answer_count`를 쓰고,
+  AI를 쓸 수 없으면 같은 기준의 서버 규칙(`redial_rules.judge_call`).
+- **다시 걸기 모드**(`rs_user_setting.redial_*`): 최근 받은 세션 5개 중 바로 끊음 2개 이상 → `PENDING_ON` → 굿나잇콜에서 안내를 실제로 하면 `ON`
+  (못 하면 다음 굿나잇콜까지 대기). `ON`에서 받은 세션 3개 연속 기상 확인 → 바로 `OFF` + 그날 밤 안내(못 하면 다음 날 1번 더).
+  켜거나 끈 뒤 받은 세션 3개 동안은 다시 바꾸지 않는다. 설정에서 `redial_enabled: false`면 항상 꺼짐(안내 없음).
+  굿나잇콜 입력 AI `NightInput.rewake_notice`(ON/OFF), 안내 확인은 AI `rewake.rewake_announced`.
+- **다시 걸기**: `ON`이고 바로 끊으면 5분 뒤 알람마다 1회(`redial_status` SCHEDULED → CONNECTED / CANCELED). 다시 건 통화는 브리핑 입력 AI `BriefingInput.rewake`
+  (첫마디 "방금 끊으셨죠?"), 기상 볼륨 학습 제외, 같은 세션이라 포춘까지 마치면 그 세션의 기상 성공.
+- DB 칸(backend-db, 18·19번 반영 완료): `rs_morning_session.last_call_end_reason` CHECK에 `'DONE'`(12/1 `19_end_reason_done.sql`), `rs_morning_session.answer_count`·`quick_hangup_count`·`last_call_end_reason`·`redial_status`·`redial_at`,
+  `rs_user_setting.redial_enabled`·`redial_mode`·`redial_mode_changed_at`·`redial_off_notice_tries`, `rs_strategy_log.excluded_reason`(text), **`rs_bandit_state` 키 CHECK에 `'length:user:' || user_id` 추가(서버 배포 전에)**, 저장소 함수 `get_session_strategy_log`·`list_unrewarded_logs`(보상·제외 사유 둘 다 없는 것)·`exclude_strategy_log`.
 
 ## 정의서에서 정하지 않아 기본안으로 구현한 것 (팀 확인 필요)
 - AI 판정 `not_done` → `STEP_STATUS = SKIPPED` (AI 파트 CONTRACTS 1-3 제안). `ambiguous`/`other`는 상태를 바꾸지 않고 `AI_VERDICT`만 남긴다.

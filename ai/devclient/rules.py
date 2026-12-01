@@ -142,6 +142,9 @@ def check(log, scn, extra: dict | None = None) -> list[Result]:
         raise_turn = next((i for i, t in enumerate(turns) if re.search(r"단계", t.said) and re.search(rf"{wr['to']}\s*단계", t.said) and re.search(r"소리|볼륨|알람", t.said)), None)
         add("볼륨 상승: 내일 시작 단계 변화를 알림", HARD, raise_turn is not None, all_ai[:160])
         add("볼륨 상승: 알림을 한 번만 함", SOFT, sum(1 for t in turns if re.search(rf"{wr['to']}\s*단계", t.said)) <= 2, "")
+        if wr.get("reason"):               # 중요한 날이라 올리는 날(11/29): 알림에서 그 일정을 이유로 말한다
+            said = turns[raise_turn].said if raise_turn is not None else ""
+            add("볼륨 상승: 중요한 일정을 이유로 말함", HARD, wr["reason"] in said, said[:120])
         ucalls = log.calls("update_setting")
         if wr.get("objects"):
             want = {"field": "wake_volume", "value": str(wr["from"]), "scope": wr.get("scope", "TODAY")}

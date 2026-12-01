@@ -60,11 +60,11 @@ def test_briefing_token_decides_strategy_once(client, morning, ai, repos):
     assert client.post(url(v, "/briefing-token"), json={"events_today": [{"title": "회의", "start": "10:00"}]}, headers=auth(USER_A)).status_code == 200
     ctx = ai.calls[-1][1]
     assert ctx.program_name == "간단하게 하루를 바꾸는 현실 모닝루틴" and ctx.content_name == ""
-    assert ctx.strategy_block == "[브리핑 전략 gentle]" and ctx.now_hhmm == "07:00" and ctx.events_today[0].title == "회의"
+    assert ctx.strategy_block == "[브리핑 전략 short]" and ctx.now_hhmm == "07:00" and ctx.events_today[0].title == "회의"
     client.post(url(v, "/briefing-token"), json={}, headers=auth(USER_A))                # 재연결
     assert [c[0] for c in ai.calls].count("decide") == 1
-    log = repos.personalization.get_strategy_log(USER_A, FRIDAY_7.date())
-    assert log.strategy_id == "gentle" and log.session_id == v["session"]["session_id"]
+    log = repos.personalization.get_session_strategy_log(USER_A, v["session"]["session_id"])
+    assert log.strategy_id == "short" and log.session_date == FRIDAY_7.date()
 
 
 def test_briefing_weather_from_app_location(client, morning, ai, weather):
@@ -99,7 +99,7 @@ def test_coaching_creates_steps_once_and_resumes(client, morning, ai):
     ctx = ai.calls[-1][1]
     assert (len(ctx.steps), ctx.resumed, ctx.morning_call_type) == (6, False, "ROUTINE")
     assert ctx.steps[0].response_type == "PLAY" and ctx.steps[0].script and ctx.steps[5].response_type == "SPEECH"
-    assert ctx.strategy_block == "[코칭 전략 gentle]"
+    assert ctx.strategy_block == "[코칭 전략 short]"
     assert client.get(url(v), headers=auth(USER_A)).json()["session"]["planned_total_sec"] == 600
 
     client.post(url(v, "/steps/1/verdict"), json={"verdict": "done"}, headers=auth(USER_A))

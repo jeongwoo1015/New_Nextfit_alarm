@@ -36,6 +36,11 @@ class UserSetting:
     english_level: str = "BEGINNER"        # BEGINNER / INTERMEDIATE
     wake_max_start_level: int | None = None  # 11/22 기상 볼륨 시작 단계 상한 1~5 (앞으로 계속, 비우면 제한 없음)
     wake_next_level: int | None = None       # 11/22 다음 알람 한 번만 이 단계로 시작 1~5 (쓰고 나면 비움)
+    # 11/30 바로 끊으면 다시 걸기 (DB 칸 추가 요청). auto_intensity는 11/30부터 쓰지 않는다(강도는 설정값 고정, 칸 삭제는 발표 뒤)
+    redial_enabled: bool = True              # 사용자가 설정에서 끄면 FALSE (항상 꺼짐)
+    redial_mode: str = "OFF"                 # OFF / PENDING_ON(굿나잇콜 안내 대기) / ON
+    redial_mode_changed_at: datetime | None = None   # 마지막으로 켜거나 끈 시각 (그 뒤 받은 세션 3개 동안 다시 바꾸지 않음)
+    redial_off_notice_tries: int | None = None       # 해제 안내 대기 중이면 지금까지 시도한 횟수(0부터), 아니면 NULL
     updated_at: datetime | None = None
 
 
@@ -193,6 +198,12 @@ class MorningSession:
     reported_bedtime: datetime | None = None   # 모닝콜에서 말한 어젯밤 잠든 시각 (11/27 DB, 리포트 취침 시각을 덮어씀)
     auto_connected: bool = False           # 이 알람을 3번 미룬 뒤 자동 연결로 시작 (11/27 DB, 기상 볼륨 학습 제외)
     flow_completed_at: datetime | None = None  # 포춘까지 모닝콜을 끝까지 마친 시각 (11/27 DB, 리포트 기상 성공 기준)
+    # 11/30 대화 길이 밴딧 보상·바로 끊으면 다시 걸기 (DB 칸 추가 요청)
+    answer_count: int | None = None        # 브리핑 통화에서 사용자가 대답한 횟수 (통화 종료 보고의 transcript로 셈, 다시 건 통화와 합계)
+    quick_hangup_count: int = 0            # 첫 질문에 대답하기 전에 사용자가 직접 끊은 횟수
+    last_call_end_reason: str | None = None  # 마지막 통화 종료 이유 USER / ERROR / INTERRUPTED / DONE(정상 종료, 12/1)
+    redial_status: str | None = None       # 다시 걸기 SCHEDULED / CONNECTED / CANCELED (알람마다 1회, NULL = 안 함)
+    redial_at: datetime | None = None      # 다시 걸 시각 (바로 끊은 뒤 5분)
 
 
 @dataclass(frozen=True)
@@ -258,6 +269,7 @@ class StrategyLog:
     prompt_version: str | None = None
     reward: float | None = None
     error: str | None = None
+    excluded_reason: str | None = None     # 11/30 학습에서 뺀 이유(고른 길이와 대답 횟수가 ±1을 벗어남 등). 있으면 다시 매기지 않는다
     created_at: datetime | None = None
 
 

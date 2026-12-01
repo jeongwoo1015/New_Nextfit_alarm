@@ -176,24 +176,39 @@ def test_decide_strategy_with_real_records():
     gw, _ = gateway()
     d = gw.decide_strategy("u1", RecentRecords(sessions, steps, []), d0, "TIRED", "KIND", "rule", None)
     assert d.log_row["user_id"] == "u1" and d.log_row["mode"] == "rule"
-    assert set(d.strategy) >= {"coaching_intensity", "briefing_length", "encouragement", "strategy_id"}
-    assert d.strategy["coaching_intensity"] != "firm"                           # 피곤한 날·KIND에는 강한 전략 금지
     assert gw.strategy_blocks(d.strategy) == (d.briefing_block, d.coaching_block)   # 재연결 때 같은 문장
 
+    # 11/30 대화 길이 밴딧(AI B37): 상태가 없거나 옛 코칭 상태여도 새로 시작, 상황 칸 하나, 고른 길이는 short/standard/long
+    old = {"arms": ["standard", "gentle", "push"], "counts": {"ok::push": 9}, "sums": {"ok::push": 9.0}}
+    b = gw.decide_strategy("u1", RecentRecords(sessions, steps, []), d0, "TIRED", "KIND", "bandit", old)
+    assert b.log_row["source"] == "bandit" and b.log_row["context_key"] == "all"
+    assert b.strategy["conversation_length"] == b.strategy["strategy_id"] in ("short", "standard", "long")
+    imp = gw.decide_strategy("u1", RecentRecords(sessions, steps, []), d0, None, None, "bandit", None, important_day=True)
+    assert imp.log_row["explored"] is False and imp.strategy["conversation_length"] == "standard"   # 중요한 날: 탐색 없이 평균 최고(처음엔 기본)
 
-    # 학습 상태가 아직 없어도 bandit 방식이면 Bandit이 고른다 (None을 넘기면 규칙으로 돌아가 학습이 시작되지 않았다)
-    b = gw.decide_strategy("u1", RecentRecords(sessions, steps, []), d0, None, "FRIENDLY", "bandit", None)
-    assert b.log_row["source"] == "bandit" and b.log_row["context_key"] == "ok"      # B27: 상황 칸은 피곤 여부 2칸(tired/ok)
-    t = gw.decide_strategy("u1", RecentRecords(sessions, steps, []), d0, "TIRED", "FRIENDLY", "bandit", None)
-    assert t.log_row["context_key"] == "tired"
-    row = {k: v for k, v in b.log_row.items() if k in StrategyLog.__dataclass_fields__}
+    row = {k: v for k, v in imp.log_row.items() if k in StrategyLog.__dataclass_fields__}
     lg = StrategyLog(**{**row, "log_id": "l1", "session_date": d0, "session_id": "s6"})
-    today = MorningSession("s6", "u1", "a1", d0, "ROUTINE", "t", None, None, time(7), time(7))
-    done = [SessionStep(f"x{n}", "u1", "s6", n, f"단계 {n}", f"i{n}", 60, step_status=st) for n, st in enumerate(["DONE", "SKIPPED"], 1)]
-    res = gw.learn_strategy(None, lg, today, done)
-    assert res.reward == 0.5 and sum(res.state["counts"].values()) == 1             # 단계 수행 비율로 한 번 학습
-    assert gw.learn_strategy(None, lg, replace(today, coaching_skipped=True), done).reward is None   # 코칭 안 한 날
-    assert gw.learn_strategy(None, replace(lg, source="rule"), today, done) == StrategyLearning(0.5, None)   # Rule 날은 기록만
+    done_at = datetime(2026, 11, 6, 7, 20, tzinfo=KST)
+    today = MorningSession("s6", "u1", "a1", d0, "ROUTINE", "t", None, None, time(7), time(7), flow_completed_at=done_at, answer_count=3)
+    res = gw.learn_strategy(None, lg, today, [])
+    assert res.reward == 1.0 and sum(res.state["counts"].values()) == 1             # 포춘까지 깔끔하게 마침
+    assert gw.learn_strategy(None, lg, replace(today, snooze_count=1), []).reward == 0.5   # 버튼 미루기도 0.5 (AI 기준)
+    assert gw.learn_strategy(None, lg, replace(today, flow_completed_at=None), []).reward == 0.0
+    off = gw.learn_strategy(None, lg, replace(today, answer_count=6), [])          # standard(3)인데 대답 6번 → 학습 제외
+    assert off.reward is None and off.excluded
+    assert gw.learn_strategy(None, replace(lg, source="rule"), today, []) == StrategyLearning(1.0, None)   # Rule 세션은 기록만
+    legacy = replace(lg, strategy={"coaching_intensity": "firm", "strategy_id": "push"})
+    assert gw.learn_strategy(None, legacy, today, []).excluded                       # 11/30 전 코칭 로그는 넣지 않음
+
+
+def test_call_judge_and_rewake_notice_use_ai_functions():
+    gw, _ = gateway()
+    ask = {"role": "assistant", "text": "지금 개운해요, 아직 졸려요?"}
+    j = gw.judge_call([{"role": "user", "text": "여보세요"}, ask, {"role": "user", "text": "네"}, {"role": "user", "text": "졸려요"}])
+    assert (j.answered_first, j.answer_count) == (True, 1)                         # 한 글자도 대답, 이어진 발화는 한 번
+    assert gw.judge_call([{"role": "user", "text": "여보세요"}, ask]).answered_first is False
+    assert gw.redial_notice_announced("내일부터는 바로 끊으면 5분 뒤에 한 번 더 전화할게요", "ON") is True
+    assert gw.redial_notice_announced("잘 자요", "ON") is False
 
 
 def test_new_ai_format_with_scope_and_duration():

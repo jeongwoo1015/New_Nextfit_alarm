@@ -1,4 +1,4 @@
-# AI 파트 CONTRACTS (정의서 11/01 기준, 2026-11-14 갱신: 아침 순서표, 스트레칭 부위, 성격·강도, 영어 수준, 자막 숫자, 판정 보고 검사 추가 / 11/28 갱신: B31~B35 앱 요청서 11/27 반영)
+# AI 파트 CONTRACTS (정의서 11/01 기준, 2026-11-14 갱신: 아침 순서표, 스트레칭 부위, 성격·강도, 영어 수준, 자막 숫자, 판정 보고 검사 추가 / 11/28 갱신: B31~B35 앱 요청서 11/27 반영 / 11/29 갱신: B36 중요한 날 판단 / 11/30 갱신: B37 대화 길이 밴딧, B38 바로 끊으면 다시 걸기)
 
 ## 1. AI 파트 파일별 기능
 
@@ -19,6 +19,10 @@
 | 서버 | 스트레칭 알람 세션 시작 | `tasks.stretch_sets.all_area_steps()` | 부위 5개 루틴(전신·목어깨·팔손목·등허리골반·다리). 앱에 넘기고 `CoachingInput(stretch_routines=…)`에도 넘긴다 |
 | 서버 | 아침 세션 시작 | `personalization.intensity.today_intensity(설정 강도, history_from_sessions(최근 세션), 자동 여부)` | 그날 깨우는 말 강도(1~3). `Persona.intensity`로 넘기고 `APPLIED_INTENSITY`에 저장 |
 | 서버 | 배치 | `tasks.music.all_music_rows()` | AI 음악 9곡의 생성 프롬프트 |
+| 서버 | 밤 대화 토큰 발급(기상 볼륨 정하기 전), 밤 기록 추출 뒤 | `tasks.important_day.judge_important_day(내일 일정, 첫 알람 "HH:MM", llm, night_notes)` | 중요한 날인지(`important` True/False, 실패면 None), 이유 한 줄, 그 일정(`event`). B36 |
+| 서버 | 브리핑 토큰 발급 전 / 세션이 끝날 때 | `personalization.length_bandit.LengthBandit` + `agent.decide(..., important_day)` / `reward.length_outcome(...)` + `agent.learn` | 그날 대화 길이(short/standard/long)와 브리핑 블록 / 학습 점수 1·0.5·0 또는 제외 사유. B37 |
+| 서버 | 브리핑 통화가 끝날 때(바로 끊음 기록 API) | `tasks.transcript.answered_first_question(브리핑 기록)`, `answer_count(브리핑 기록, [다시 건 통화 기록])` | 바로 끊음 여부, 브리핑 대답 횟수. B37·B38 |
+| 서버 | 밤 대화 저장 때 | `personalization.rewake.rewake_announced(AI 발화, "ON"/"OFF")` | 다시 걸기 모드 안내를 실제로 했는지. B38 |
 
 ### 1-2. 파일별 기능
 
@@ -543,6 +547,45 @@ alter table rs_morning_session add constraint rs_morning_session_stretch_area_ch
 ### B35. 목소리 매핑은 그대로 (11/27 앱 요청서 5번, 11/28 결정)
 - 같은 모델·같은 방식으로 후보 13개를 들어 보고 지금 매핑을 유지하기로 했다: `FEMALE→Kore`, `MALE→Puck`, `NEUTRAL→Zephyr`(`live.config.VOICES`).
 - 미리 듣기 샘플이 필요하면 AI 파트가 세 목소리로 짧은 wav를 만들어 줄 수 있다. 샘플 API(`GET /voices/sample`)는 서버 몫이다.
+- 11/29: 앱 요청(샘플은 앱에 넣기)대로 "좋은 아침이에요. 일어날 시간이에요."를 실제 통화와 같은 모델·설정으로 읽힌 `voice_female`(Kore)·`voice_male`(Puck)·`voice_neutral`(Zephyr) wav 3개(24kHz 모노, 3.0~3.4초)를 만들어 앱 담당에게 따로 전달한다(저장소에는 넣지 않음).
+
+### B36. 기상 볼륨의 "중요한 날"을 AI가 판단 (11/28 서버 요청, 11/29 결정, AI 반영 완료)
+- **왜:** 서버 기본안(`wake_rules.is_important_day`: 내일 12:00 전 일정이 하나라도 있으면 중요)은 매일 있는 1교시 수업·출근 때문에 평일이 전부 중요한 날이 되고, 11:30 점심 약속처럼 기상과 상관없는 일정도 잡는다.
+- **중요한 날이면 바뀌는 것(그대로):** 기상 볼륨 Bandit이 그날 새 단계를 시험하지 않고 지금까지 가장 확실한 단계로 시작한다(`decide_start_level(important_day=True)`). 소리가 무조건 커지는 것은 아니고, 어제 시작 단계가 그 확실한 단계보다 낮았을 때만 올라간다. Bandit 규칙·학습·시뮬레이션은 바뀌지 않는다.
+- **판단(`tasks.important_day.judge_important_day`):**
+  1. 시간(코드): 첫 알람 시각부터 3시간까지(`WINDOW_MIN = 180`, 끝 포함) 시작하는 일정만 본다. 종일·시각 없음·알람 전 일정은 뺀다.
+  2. 반복(코드): `CalendarEvent.recurring=True`인 일정은 뺀다. 제목만 보고 반복 일정을 짐작하면 틀리기 쉬워서(예: "자료구조") AI에게 맡기지 않기로 했다(11/29).
+  3. 내용(AI): 남은 일정이 있을 때만 텍스트 모델이 면접·시험·발표·비행기·진료 예약처럼 늦잠 자면 놓치는 일정인지 본다. 수업·출근·운동·식사 약속·스터디는 아니고, 애매하면 아니다.
+  - 남은 일정이 없으면 AI를 부르지 않고 바로 `important=False`(대부분의 날). 실패·시간 초과면 `status="FAILED"`, `important=None` → 서버가 기존 시간 규칙으로 대신 판단한다.
+  - 토큰 발급 중에 부르므로 `GeminiText(timeout=FAST_TIMEOUT, deadline=FAST_DEADLINE)`(4초·5초)로 만든 llm을 넘긴다. 실제 모델 24번 호출에서 0.7~2.4초.
+- **굿나잇콜 안내:** 중요한 날이라 단계가 올라가는 날은 서버가 `SettingsView.wake_raise_reason`에 결과의 `event`(예: `"09:30 면접"`)를 넣는다. AI는 "내일 아침 9시 30분 면접 일정이 있어서 알람 소리를 1단계 대신 3단계에서 시작할게요."처럼 이유와 단계 숫자를 함께 말한다. 단계 숫자를 말하므로 기존 확인(`raise_announced`)이 그대로 통한다. 비우면 지금처럼 이유 없이 알린다.
+- **밤 대화에서 들은 일정(서버 요청 3):** 새 함수나 새 DB 칸 없이, 밤 기록 추출이 이미 저장하는 `tomorrow_notes`를 `night_notes`로 넘기면 함께 판단한다(시각을 말했으면 알람 뒤 3시간 안일 때만). 서버는 밤 기록 추출(`extract`)이 끝난 뒤 다시 불러 내일 결정을 고치면 된다. 단, 대화가 이미 끝나 올린다는 알림을 할 수 없으므로 올라가는 날은 기존 규칙대로 이전 단계를 유지(`hold_no_notice`)하고, 작은 소리 시험만 막는 효과가 있다.
+- **시험 결과(11/29):** 판단 함수 실제 모델 24번 — 면접·기말고사·비행기·치과·밤에 말한 아침 면접은 모두 중요, 카페·헬스·스터디·과목명만·저녁 약속은 모두 아님. "팀 미팅"처럼 애매한 제목은 두 번 중 한 번만 중요로 갈렸다. 굿나잇콜 안내 6번 모두 면접을 이유로 말하고 단계 숫자를 말함. 다만 내일 캘린더에 면접이 있으면 AI가 앞 답변에서 면접을 먼저 꺼내 문장 수가 넘는 일이 있었고(이유 없는 대조군도 6번 중 2번), 한 번은 알림을 내일 일정 질문과 같은 답변에 붙였다.
+
+
+### B37. 대화 길이 밴딧 (11/29 제안, 11/30 팀 확정 "대화 길이 밴딧 · 바로 끊으면 다시 걸기", AI 반영 완료)
+- **무엇이 바뀌나:** 받은 뒤 개인화가 코칭 강도 밴딧(standard/gentle/push)에서 **대화 길이 밴딧**으로 바뀐다. 고르는 것은 브리핑 통화의 길이 `short` / `standard` / `long`(질문 2 / 3 / 5개)이고 말 강도·말투는 바꾸지 않는다. 사용자별 Thompson Sampling, 상황은 한 칸(`"all"`), 피곤한 날·KIND 사용자 제한 없음.
+- **새 이름(서버·앱이 받을 값):**
+  - `Strategy.conversation_length`: `"short"` / `"standard"` / `"long"`. `to_dict()`에 들어가 전략 로그에 남는다. 옛 로그(값 없음)는 `standard`로 읽는다. `strategy_id`도 같은 이름(short/standard/long). DB 세션 칸 값은 정의서대로 대문자(SHORT/STANDARD/LONG)로 바꿔 저장하면 된다.
+  - `LengthBandit`(`ai/personalization/length_bandit.py`): `LengthBandit.from_dict(state)` → `agent.decide(user_id, sessions, today, mode="bandit", bandit=b, important_day=…)`. 상태 `to_dict()`에 `"kind": "length"`가 붙는다. **옛 코칭 밴딧 상태를 넘기면 읽지 않고 새로 시작한다**(11/30 결정). 같은 키(`user:{id}`)에 저장하면 옛 행이 덮어써지므로, 옛 행을 보존하려면 저장 전에 복사하거나 다른 키(예: `length:user:{id}`)를 쓴다.
+  - `important_day=True`면 탐색 없이 평균이 가장 높은 길이(선택 확률 1, `explored=False`). 옛 `ContextualBandit`을 넘기면 `important_day`는 무시된다.
+  - `BriefingInput.conversation_length`: 비워도 된다. `AgentDecision.briefing_block`(길이 표시가 들어 있음)을 `strategy_block`으로 넘기면 같은 길이가 된다. 둘 다 없으면 `standard`(지금 브리핑 그대로). `coaching_block`은 대화 길이 밴딧에서 늘 빈 문자열이다.
+- **브리핑 길이별 진행:** `short` = 컨디션 질문 → 반응 + 2~3문장 브리핑 + 마무리 질문(잠든 시각은 묻지 않음, 사용자가 먼저 말하면 `report_bedtime`은 그대로) / `standard` = 지금 방식(컨디션 → 잠든 시각 → 4~6문장 → 마무리) / `long` = standard + 브리핑 뒤 오늘 일정 질문(일정·챙길 일이 없으면 "오늘 꼭 해야 할 일") + 기대되는 일 질문 → 마무리. 콘텐츠·포춘 길이는 같다.
+- **보상(`reward.length_reward` / `length_outcome`):** 1 = 포춘까지 마침 + 재기상·미루기·바로 끊음 없음 / 0.5 = 포춘까지 마쳤지만 셋 중 하나 이상 / 0 = 못 마침. **미루기는 버튼·말을 합친 `snooze_count`**(11/30 결정). Beta 갱신은 α += r, β += 1 − r(기존 `update`가 그대로 한다).
+- **준수 확인(`reward.length_compliant`):** 브리핑 대답 횟수가 계획 질문 수 ±1(short 1~3, standard 2~4, long 4 이상)이면 정상. **포춘까지 마친 세션만** 확인하고 벗어나면 `reward=None`(학습 제외, `excluded`에 사유). 못 마친 세션은 제외하지 않고 0. `answers=None`(기록 없음)이면 확인 없이 학습.
+- **대답 판정(`tasks.transcript`):** `answered_first_question(브리핑 기록)` = 넥스티 첫 발화 뒤 사용자 발화가 하나라도 있나. `answer_count(브리핑 기록, …)` = 그 뒤 사용자 대답 수. **기준(11/30 결정): 글자 한 자 이상("네"·"응"도 대답), 브리핑 통화 기록만 센다(코칭·포춘 통화 제외)**. AI 발화 사이에 이어진 사용자 발화 여러 줄은 한 번으로 센다. 다시 건 통화가 있으면 두 브리핑 기록을 함께 넘긴다(합). 기록이 아예 안 온 세션은 바로 끊음으로 치지 않는 것은 서버가 정한다.
+- **말 강도:** 자동 올리기(`intensity.today_intensity`)는 쓰지 않는다. 서버가 이 함수를 부르지 않고 설정값을 그대로 넘긴다. 함수는 지우지 않아 지금 서버 코드·시험은 그대로 통과한다.
+- **옛 코칭 밴딧:** `ContextualBandit`·`ARMS`(standard/gentle/push)·`coaching_reward`·`coach_sim.py`는 지우지 않았다(발표 분석용, 서버가 바꾸기 전까지 그대로 동작).
+- **시뮬레이션:** 설문 50명의 네 유형·비율로 다시 돌린 결과(볼륨·대화 길이·민감도·그래프)는 `ai/SIMULATION.md`에 정리했다(11/30). 아래는 유형을 균등하게 섞은 첫 판이다.
+- **시뮬레이션 첫 판(`personalization/length_sim.py`):** 가상 사용자 4유형 × 28일 × 200회, 서버와 같은 decide → 보상 → learn. 뒤 2주 평균 보상(1 = 깔끔하게 마침): 짧게가 맞는 사람 기본 고정 0.64 → 밴딧 0.73(정답 알 때 0.81), 길게가 맞는 사람 0.58 → 0.72(0.82), 기본이 맞는 사람 0.80 → 0.74, 차이 없는 사람 0.65 → 0.64. 뒤 2주에 맞는 길이를 고른 비율 0.61~0.68(무작위 0.33). 반응 확률은 가정값이다.
+- **실제 모델 시험(11/30):** short 2/2(대답 2번, 질문 2개, 잠든 시각 안 물음), long 2/2(대답 5번, 질문 5개, 일정 질문·기대되는 일 질문 뒤 마무리, `report_bedtime` 정상), 다시 건 통화 2/2(첫마디 "방금 끊으셨죠? …" 그대로). 모두 준수 확인 통과. long 1번은 수면 시간을 7시간 반으로 잘못 계산(예전부터 있던 계산 실수).
+
+### B38. 바로 끊으면 다시 걸기 (11/29 제안, 11/30 팀 확정, AI 몫 반영 완료)
+- **AI 몫:** ① 다시 건 통화 첫마디 ② 굿나잇콜 안내 2종 ③ 안내했는지 판정. 상태 계산(최근 받은 세션 5개 중 바로 끊음 2개 → 켜기 대기 → 안내 확인 뒤 켜짐, 3세션 연속 기상 확인 → 해제, 변경 뒤 3세션 잠금)과 5분 뒤 자동 연결은 서버·앱 몫이다.
+- **다시 건 통화:** `BriefingInput.rewake=True`. 첫마디가 "방금 끊으셨죠? 일어나셨는지만 확인할게요. 지금 개운해요, 아직 졸려요?"(반말이면 "방금 끊었지? …")로 바뀌고 그 뒤는 처음 고른 길이 그대로 진행한다. 서버는 같은 세션의 `conversation_length`를 그대로 넘긴다.
+- **굿나잇콜 안내:** `NightInput.rewake_notice = "ON"`(켜기 전에 미리) / `"OFF"`(이미 끈 뒤) / `""`(없음). 마무리 인사(작별·녹음 안내) 응답의 맨 앞에 한 번 말한다. 볼륨 상승 안내가 있으면 그 안내와 답을 먼저 마친다.
+- **판정:** `personalization.rewake.rewake_announced(AI 발화만 이어 붙인 글, "ON"/"OFF")`. ON = "다시/한 번 더 + 전화/걸·거"와 "5분"(오 분·다섯 분), OFF = "다시 + 전화/걸·거"와 끈다는 말(껐·꺼 두었·꺼져·그만 등). 볼륨 상승 알림(`raise_announced`)과 같은 쓰임: ON은 True일 때만 켜고, OFF는 False면 다음 굿나잇콜에서 한 번 더 넘긴다.
+- **실제 모델 시험(11/30):** 최종 지시문으로 ON 3/3, OFF 4/4 안내했고 판정도 모두 맞았다. 앞선 시험에서 나온 다른 표현("오 분 뒤에 다시 걸어드려요", "꺼져 있어요", "다시 거는 기능")도 판정이 맞게 잡는다.
 
 ## 5. 서버 어댑터(`backend/clients/ai_gateway.py`) 수정 목록
 
@@ -597,3 +640,7 @@ alter table rs_morning_session add constraint rs_morning_session_stretch_area_ch
 18. **`report_bedtime`(잠든 시각):** 브리핑에서 `start_routine`·`end_session`·`reschedule_alarm`과 같은 응답에 함께 온다. 앱은 먼저 서버에 저장하고 세션을 닫는다(B33).
 19. **리포트 통계 날마다 하나:** 기상 성공률은 날마다 첫 알람 세션, 평균 기상 시각은 날마다 가장 이른 첫 응답. 서버 변경 없음(B34).
 20. **서버 시험 2개 갱신 필요:** `backend/tests/test_ai_real.py`의 브리핑 함수 목록 검사(`test_briefing_token_routine_and_skip`, `test_briefing_token_content_alarm`)에 `report_bedtime`이 `reschedule_alarm`과 `update_setting` 사이에 들어가야 한다(B33). 목록만 바꾸면 서버 시험 271개가 모두 통과하는 것을 확인했다.
+21. **중요한 날 판단(B36):** ① 앱: 폰 캘린더 `Instances`에서 반복 여부(`RRULE`이 있으면 반복)를 읽어 일정마다 `recurring`으로 보낸다. ② 서버: `CalendarEventIn`·`CalendarEvent`에 `recurring: bool = False`를 더하고 `ai.CalendarEvent(..., recurring)`로 넘긴다. 밤 토큰 발급 때 `wake_rules.is_important_day(events)` 대신 `judge_important_day(events_tomorrow, 첫 알람, 빠른 llm)`을 부르고, `important`가 None이면 기존 규칙으로 대신한다. 결과의 `reason`은 기상 로그에 남기고, 중요한 날이라 올라가는 날은 `settings_view`에서 `wake_raise_reason=event`를 넣는다. ③ (선택) 밤 기록 추출 뒤 `night_notes=tomorrow_notes`로 다시 불러 내일 결정을 고친다.
+22. **대화 길이 밴딧(B37):** 서버 `ai_gateway.decide_strategy`에서 `ContextualBandit` 대신 `LengthBandit.from_dict(state)`를 넘기고 `important_day`를 함께 넘긴다(그날 볼륨 결정의 `important_day`와 같은 값). `d.strategy.conversation_length`를 세션에 저장하고 `d.briefing_block`을 브리핑 토큰에 그대로 넘긴다(재연결은 `strategy_blocks(로그의 strategy)`로 같은 문장). `learn_strategy`는 `coaching_reward` 대신 `length_outcome(length, fortune_done=flow_completed_at 있음, rewake_count, snooze_count, hung_up, answers)`를 부르고 `reward`가 None이면 학습하지 않고 `excluded`를 로그에 남긴다. 강도는 `today_intensity`를 부르지 않고 설정값 그대로.
+23. **바로 끊음 기록(B37·B38):** 앱이 보낸 종료 이유가 사용자 종료이고 브리핑 기록이 있으면 `answered_first_question(기록)`이 False일 때 바로 끊음. 대답 횟수는 `answer_count(브리핑 기록들)`. 기록이 없으면 바로 끊음 아님.
+24. **다시 걸기(B38):** 다시 건 통화의 브리핑 토큰은 `BriefingInput(rewake=True, conversation_length=그 세션의 길이)`. 굿나잇콜 토큰은 상태에 따라 `NightInput(rewake_notice="ON"/"OFF")`, 통화 뒤 `rewake_announced(AI 발화, 그 값)`으로 상태를 바꾼다.

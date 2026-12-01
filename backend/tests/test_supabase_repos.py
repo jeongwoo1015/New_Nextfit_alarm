@@ -482,6 +482,76 @@ def test_personalization(repos, uid):
     assert repos.personalization.get_bandit_state(key) == {"counts": {"a": 2}}
 
 
+def test_length_bandit_and_redial(repos, uid, other):
+    """11/30: 대화 길이 밴딧(세션별 전략 로그, 보상 0.5, 학습 제외, length:user 키)과 바로 끊으면 다시 걸기 칸."""
+    db, p = repos.users.db, repos.personalization
+    today = now_kst().date()
+    made, sessions = [], []
+    for n in range(2):
+        a = repos.alarms.create_alarm(uid, {"alarm_time": time(8, n), "morning_call_type": "CONTENT",
+                                            "content_type": "EXERCISE", "content_option": "STRETCH"})
+        made.append(a.alarm_id)
+        sessions.append(repos.sessions.get_or_create_session(
+            SessionSnapshot(uid, a.alarm_id, today, "CONTENT", None, "EXERCISE", "STRETCH", time(8, n), time(8, n))))
+    s1, s2 = sessions
+
+    cols = "answer_count, quick_hangup_count, last_call_end_reason, redial_status, redial_at"
+    row = lambda s: db.table("rs_morning_session").select(cols).eq("session_id", s.session_id).execute().data[0]
+    assert row(s1) == {"answer_count": None, "quick_hangup_count": 0, "last_call_end_reason": None,
+                       "redial_status": None, "redial_at": None}
+    at = now_kst().replace(microsecond=0) + timedelta(minutes=5)
+    repos.sessions.update_session(uid, s1.session_id, {"answer_count": 0, "quick_hangup_count": 1, "last_call_end_reason": "USER",
+                                                       "redial_status": "SCHEDULED", "redial_at": at})
+    got = row(s1)
+    assert (got["answer_count"], got["quick_hangup_count"], got["last_call_end_reason"], got["redial_status"]) == (0, 1, "USER", "SCHEDULED")
+    assert got["redial_at"][:19] == at.astimezone(timezone.utc).isoformat()[:19]
+    repos.sessions.update_session(uid, s1.session_id, {"redial_status": "CONNECTED", "answer_count": 3})
+    assert (row(s1)["redial_status"], row(s1)["answer_count"]) == ("CONNECTED", 3)
+    for bad in ({"last_call_end_reason": "PHONE"}, {"redial_status": "NONE"}, {"answer_count": -1},
+                {"quick_hangup_count": -1}, {"redial_at": None}):
+        with pytest.raises(ValidationFailed):
+            repos.sessions.update_session(uid, s1.session_id, bad)
+    assert repos.sessions.update_session(other, s1.session_id, {"quick_hangup_count": 5}) is None
+    assert row(s1)["quick_hangup_count"] == 1
+
+    setting = lambda: db.table("rs_user_setting").select("redial_enabled, redial_mode, redial_mode_changed_at, redial_off_notice_tries")         .eq("user_id", uid).execute().data[0]
+    assert setting() == {"redial_enabled": True, "redial_mode": "OFF", "redial_mode_changed_at": None, "redial_off_notice_tries": None}
+    db.table("rs_user_setting").update({"redial_mode": "PENDING_ON", "redial_off_notice_tries": 0}).eq("user_id", uid).execute()
+    assert (setting()["redial_mode"], setting()["redial_off_notice_tries"]) == ("PENDING_ON", 0)
+    with pytest.raises(Exception, match="rs_setting_redial_mode"):
+        db.table("rs_user_setting").update({"redial_mode": "PENDING"}).eq("user_id", uid).execute()
+    db.table("rs_user_setting").update({"redial_mode": "OFF", "redial_off_notice_tries": None}).eq("user_id", uid).execute()
+
+    day = today.isoformat()
+    base = {"session_date": day, "source": "bandit", "mode": "bandit", "strategy": json.dumps({"length": "short"}),
+            "prompt_version": "test"}
+    first = p.save_strategy_log(uid, s1.session_id, {**base, "strategy_id": "short"})
+    p.save_strategy_log(uid, s1.session_id, {**base, "strategy_id": "long"})                # 같은 세션 두 번째 로그
+    second = p.save_strategy_log(uid, s2.session_id, {**base, "strategy_id": "standard"})
+    p.save_strategy_log(uid, None, {**base, "strategy_id": "standard"})                     # 세션 없는 로그는 목록에서 뺀다
+    assert p.get_session_strategy_log(uid, s1.session_id).log_id == first
+    assert p.get_session_strategy_log(other, s1.session_id) is None
+    assert p.get_session_strategy_log(uid, "not-a-uuid") is None
+
+    pending = lambda: [l.log_id for l in p.list_unrewarded_logs(uid, today, today)]
+    assert first in pending() and second in pending() and len(pending()) == 3
+    p.set_reward(first, 0.5)
+    p.exclude_strategy_log(second, "answer_count 6, planned 3")
+    assert first not in pending() and second not in pending() and len(pending()) == 1
+    saved = db.table("rs_strategy_log").select("reward, excluded_reason").in_("log_id", [first, second]).execute().data
+    assert sorted((r["reward"], r["excluded_reason"]) for r in saved if r["reward"] is not None) == [(0.5, None)]
+    assert [r["excluded_reason"] for r in saved if r["reward"] is None] == ["answer_count 6, planned 3"]
+    assert p.list_unrewarded_logs(uid, today - timedelta(days=2), today - timedelta(days=1)) == []
+    assert p.list_unrewarded_logs(other, today, today) == []
+
+    p.save_bandit_state(f"length:user:{uid}", {"version": 1, "counts": {}}, uid)
+    assert p.get_bandit_state(f"length:user:{uid}") == {"version": 1, "counts": {}}
+    with pytest.raises(Exception, match="rs_bandit_state_key"):
+        p.save_bandit_state(f"length:user:{other}", {}, uid)
+    for alarm_id in made:
+        repos.alarms.delete_alarm(uid, alarm_id)
+
+
 def test_storage(repos, uid):
     d = date(2026, 11, 1)
     photo = repos.storage.upload_photo(uid, d, b"\xff\xd8\xff\xd9")
