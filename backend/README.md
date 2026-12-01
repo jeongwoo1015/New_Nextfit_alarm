@@ -1,20 +1,21 @@
 # backend — Backend Service (FastAPI)
 
 앱 → **FastAPI 서버** → Supabase. Gemini Live는 앱이 서버가 발급한 임시 토큰으로 직접 연결한다.
-기준 자료는 **Re:Spec 최종 DB 테이블 정의서(11/01 수정)** 와 `feat/backend-db`의 `supabase/*.sql`이다.
+기준 자료는 **Re:Spec 최종 DB 테이블 정의서(12/01 수정, `docs/`)** 와 `feat/backend-db`의 `supabase/*.sql`(`01`~`19`)이다.
+배포: Render가 `main` 브랜치를 배포한다. `feat/backend-service`를 `main`에 병합해 push하면 다시 배포된다(DB 변경 SQL은 서버 배포 전에 실행).
 
 | 폴더 | 역할 |
 |---|---|
 | `app/` | FastAPI 앱 생성, 라우터 등록 |
 | `core/` | 설정(.env), 로그인 토큰 검증 → user_id, 오류 형식, KST 시간 |
-| `domain/` | DB 없이 동작하는 규칙 — 알람 검사, 알람별 루틴 항목 시간, 하루 한정 변경 대상 알람, 세션 스냅샷·단계 생성, 판정 반영 |
+| `domain/` | DB 없이 동작하는 규칙 — 알람 검사, 알람별 루틴 항목 시간, 하루 한정 변경 대상 알람, 세션 스냅샷·단계 생성, 판정 반영, 기상 볼륨(`wake_rules`), 취침(`bedtime_rules`), 바로 끊음·다시 걸기(`redial_rules`) |
 | `api/` | 화면별 엔드포인트와 요청·응답 형식(`schemas.py`) |
 | `services/` | 서비스 흐름 — 사용자 확인(USER_ID 비교), 검사, 저장 순서 |
 | `repositories/` | DB 접근 인터페이스(`base.py`) + 메모리 구현 + 프리셋 시드. Supabase 구현은 backend-db 담당 |
 | `clients/` | AI 파트 어댑터(`ai_gateway.py`: Live 토큰·추출·콘텐츠·개인화, `ai_stats.py`: 리포트·일기 통계), 날씨(`weather.py`: OpenWeather) + 테스트용 `fake_ai.py` |
-| `jobs/` | 배치. `maintenance.py`(30일 원문 정리, FAILED 재추출, 탈퇴)는 backend-db 담당 |
+| `jobs/` | 배치. `maintenance.py`(30일 원문 정리, FAILED 재추출, 탈퇴)는 backend-db 담당, `seed_music.py`(AI 음악 9곡을 music 버킷·`rs_ai_music`에 등록) |
 
-## API (5단계까지)
+## API
 
 | 메서드 · 경로 | 화면 | 내용 |
 |---|---|---|
@@ -44,7 +45,7 @@
 | `POST /morning/sessions/{id}/wake-volume` | 모닝콜 | 기상 볼륨 결과 `{"start_level": 1~5, "received_level": 1~5 \| null}` (`received_level` = 받기·미루기·끄기를 누른 순간의 단계, 반응 없이 꺼졌으면 null). 그날 처음 보고한 세션만 기록하고 바로 한 번 학습(11/26 AI B28). 자동 연결 세션(3번 미룬 뒤, 다시 걸기 11/30)은 409 `AUTO_CONNECTED` |
 | `POST /morning/sessions/{id}/complete` | 종료 | 포춘까지 모닝콜의 모든 순서를 끝까지 마쳤을 때 한 번(중간에 끊었으면 부르지 않음). `flow_completed_at` 기록 = 리포트 기상 성공(11/26). 다시 불러도 처음 시각 유지 |
 | `PUT /morning/sessions/{id}/bedtime` | 모닝콜 | 모닝콜에서 말한 어젯밤 잠든 시각(AI `report_bedtime`) `{"bed_time": "HH:MM"}`. 정오 이후 = 전날 밤, 정오 전 = 그날 새벽으로 날짜를 붙여 `reported_bedtime`에 저장, 리포트 취침 시각을 덮어씀. 지금보다 뒤면 422 `BEDTIME_INVALID` |
-| `PUT /morning/sessions/{id}/steps/{n}/score` | 게임 | 게임 기록 `{"score": 주고받은 횟수}`(앱이 셈, 이어 하기로 다시 보내면 바뀜). 게임(QUIZ) 세션만, 아니면 422 `NOT_GAME_SESSION`. 응답 `best_score`(같은 게임 최고 기록)·`is_best`. 말한 단어는 서버에 저장하지 않음(기기에만, 11/23). 끝말잇기는 승패 `winner`("USER"/"NEXTY", 승패가 안 난 판은 안 보냄)를 함께 받아 저장하고 응답 `user_wins` = 넥스티를 이긴 누적 횟수(같은 세션은 한 번, 끝말잇기가 아니면 null, 11/28). 끝말잇기가 아닌데 `winner`를 보내면 422 `NOT_WORDCHAIN`. DB `rs_session_step.game_winner` 필요(backend-db 요청) |
+| `PUT /morning/sessions/{id}/steps/{n}/score` | 게임 | 게임 기록 `{"score": 주고받은 횟수}`(앱이 셈, 이어 하기로 다시 보내면 바뀜). 게임(QUIZ) 세션만, 아니면 422 `NOT_GAME_SESSION`. 응답 `best_score`(같은 게임 최고 기록)·`is_best`. 말한 단어는 서버에 저장하지 않음(기기에만, 11/23). 끝말잇기는 승패 `winner`("USER"/"NEXTY", 승패가 안 난 판은 안 보냄)를 함께 받아 저장하고 응답 `user_wins` = 넥스티를 이긴 누적 횟수(같은 세션은 한 번, 끝말잇기가 아니면 null, 11/28). 끝말잇기가 아닌데 `winner`를 보내면 422 `NOT_WORDCHAIN`. DB `rs_session_step.game_winner`(`17_game_winner.sql`). 게임은 지금 끝말잇기만 있다(초성게임은 앱 기록 카드 자리만 있고 AI·서버 미구현) |
 | `POST /wordchain/turn` | 게임 | 끝말잇기 글자 판정(AI B26) `{"words": [이어진 단어…], "word": "이번 단어"}` → `{"valid", "next", "reason"}`. 맞음 `next`=넥스티 단어(null이면 이을 단어 없음 = 넥스티 패배), 틀림 `reason`(화면에 그대로). AI가 판정하지 못하면 503 `WORDCHAIN_FAILED`, AI 없음 503 `AI_UNAVAILABLE`. 보통 1초 안팎, 앱 요청대로 5초 안에 답하도록 서버는 4초 예산 안에서 멈춤(넘으면 `WORDCHAIN_FAILED`). 기록 저장 안 함 |
 | `GET /wake-volume/next` | 모닝콜 | 다음 아침 첫 모닝콜의 시작 볼륨 `start_level`과 재기상 음악 `rewake_level`(+1). 앱이 밤 대화 뒤·앱을 열 때 받아 두고 울릴 때 사용(없으면 1단계). 다음 알람이 없으면 404 `NO_UPCOMING_ALARM` |
 | `POST /morning/sessions/{id}/briefing-token` | 브리핑 | 오늘 일정·현재 위치(선택, 날씨용)를 보내면 브리핑 Live 토큰. 그날 처음이면 개인화 전략을 정해 로그 |
@@ -54,7 +55,7 @@
 | `PATCH /morning/sessions/{id}/steps/{n}` | 체크리스트 | 직접 체크·건너뛰기·해제 |
 | `POST /morning/sessions/{id}/stretch-area` | 스트레칭 코칭 | Live `select_stretch_area {area}` 전달(부위 12개, 옛 5개 값 `NECK_SHOULDER` 등은 가까운 새 부위로 바꿔 저장). 아직 판정하지 않은 단계를 그 부위 루틴(1번부터)으로 바꾸고 `stretch_area` 저장. 판정한 단계가 있거나 이미 다른 부위를 골랐으면 409 `STRETCH_AREA_LOCKED`(앱은 AI에 ok만 돌려주고 기존 단계로 진행) |
 | `PATCH /morning/sessions/{id}/steps/{n}/duration` | 코칭 | 오늘 진행 중 변경("오늘 스트레칭 좀 적게", Live 함수를 앱이 전달). PENDING만, 30초 단위, 오늘 합계 ≤ 상한, 0초 = 오늘만 빼기 |
-| `POST /morning/sessions/{id}/end` | 종료 | `end_session` 또는 통화 종료(중간에 끊어도). 기상 볼륨 확인 기록(`confirmed`), 코칭 강도 보상 |
+| `POST /morning/sessions/{id}/end` | 종료 | `end_session` 또는 통화 종료(중간에 끊어도). 기상 볼륨 확인 기록(`confirmed`), 대화 길이 보상·학습(미루기·다시 걸기로 다시 울릴 예정이면 그 뒤로 미룸) |
 | `GET /morning/sessions/{id}` · `GET /morning/sessions/today` | 루틴 화면 | 세션, 단계, 진행 개수(`finished` = "완료!") |
 | `GET /reports?period=week\|month\|year&date=` | 리포트 | 상단 `overall` = 전체 기간 누적(기상 성공률 = 포춘까지 끝까지 마친 세션 비율(11/26, `flow_completed_at`)·루틴 성공률·취침 성공률 `bedtime_success_rate`), `totals`·`series` = 선택한 기간(평균 기상 시각, 루틴 완료 52/70, 그래프 칸 주: 월~일 / 월: 1주~5주 / 연: 1~12월), 현재·최장 연속 달성일. 취침(11/06): 성공률 = 밤 대화를 마친 날 ÷ 기록 기간(첫 기록일~어제, 오늘 밤을 마쳤으면 오늘까지), `avg_bed_clock` = 밤 기록이 처음 저장된 시각의 평균(자정 넘김 이어서), 모닝콜에서 잠든 시각을 말한 밤은 그 값(11/26). `wake_levels` = 나의 기상 단계 변화(이 기간 중 오늘까지 날짜별 시작·받은 단계, `user_set`) |
 | `GET /contents/steps?date=YYYY-MM-DD` | 콘텐츠 화면 | 그날 콘텐츠 세션 단계 `{date, steps: [{session_id, step_order, step_name, step_status, content_type, content_option, stretch_area, script, words, score}]}`. `script` = 동작 설명·영어 문장·시작 단어, `score` = 게임 기록(주고받은 횟수), `words`는 서버에 저장하지 않아 빈 목록(끝말잇기 단어는 기기 기록, 11/23) |
@@ -100,7 +101,7 @@ backend-db 초안(`repository_functions_draft.md`)의 함수 이름·묶음으�
 cd backend
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt     # macOS/Linux: .venv/bin/python
-.venv/Scripts/python -m pytest                               # 단위 테스트 (네트워크·DB 불필요)
+.venv/Scripts/python -m pytest                               # 단위 테스트 (네트워크·DB 불필요, 12/01 289 통과·실제 DB 16 건너뜀)
 cd .. && backend/.venv/Scripts/python -m uvicorn backend.app.main:app --reload
 ```
 
@@ -112,18 +113,19 @@ cd .. && backend/.venv/Scripts/python -m uvicorn backend.app.main:app --reload
 모든 API가 토큰의 user_id와 데이터의 USER_ID를 직접 비교한다(`core.auth.ensure_owner`).
 
 ## AI 연동
-`clients/ai_gateway.py`만 `ai.*`를 import한다. `ai/`(feat/ai 11/02판, CONTRACTS 5장 반영)와 `GEMINI_API_KEY`가 있으면 실제 함수를 부르고,
+`clients/ai_gateway.py`만 `ai.*`를 import한다. `ai/`(feat/ai 11/30판, CONTRACTS B1~B38)와 `GEMINI_API_KEY`가 있으면 실제 함수를 부르고,
 없으면 AI 기능은 503(`AI_UNAVAILABLE`)이다. 밤 토큰에는 루틴 항목 이름과 현재 시간(초)을 함께 넣고, 콘텐츠는 AI가 300초로
 구성한 단계를 서버 설정 시간에 맞춰 늘이거나 줄인다.
 
 밤 흐름: 토큰 발급 때 내일 울릴 알람(시각, 루틴이면 지금 쓰는 항목 이름)을 지시문에 넣는다 → 원문 저장 → 백그라운드에서
 `extract_night_record` → 하루 한정 변경 대상 알람 지정 → `parse_routine_changes` → `apply_changes` → 범위별로 `replace_night_routine`(내일만) / `replace_alarm_routine`(앞으로 계속).
-루틴 변경이 실패해도 밤 기록 저장은 유지한다. 추출이 실패하면 `FAILED`로 두고 원문은 남긴다(재추출 배치는 6단계).
+루틴 변경이 실패해도 밤 기록 저장은 유지한다. 추출이 실패하면 `FAILED`로 두고 원문은 남긴다(재추출은 `jobs/maintenance.py`).
 
 아침 흐름: 세션 시작(스냅샷) → 브리핑 토큰(어젯밤 기록, 오늘 일정, 날씨, 프리셋/콘텐츠 이름, 전략 문장) → `start_routine` →
 코칭 토큰(처음이면 루틴 = 어젯밤 내일만 바꾼 값 또는 알람 항목 시간 중 0초 초과, 콘텐츠 = AI `compose_content_steps` → 단계 PENDING 생성,
-`planned_total_sec` 기록) → 판정 반영 → 종료. 개인화는 그날 처음 브리핑 때 `decide()` 한 번, 로그 저장,
-재연결 때는 로그의 `strategy`로 같은 문장(`strategy_blocks`). 개인화가 실패하면 기본 방식으로 진행한다.
+`planned_total_sec` 기록) → 판정 반영 → 종료. 개인화(대화 길이)는 세션의 처음 브리핑 때 `decide()` 한 번, 세션마다 로그 1개,
+재연결·미루기·다시 걸기 때는 그 세션 로그의 `strategy`로 같은 문장(`strategy_blocks`). 개인화가 실패하면 기본 방식으로 진행한다.
+`PERSONALIZATION_MODE`(off / rule / bandit / ab, 코드 기본값 rule)는 11/25 결정대로 Render 환경 변수에 `bandit`으로 넣는다.
 AI 쪽 브리핑 입력의 `coaching_min`은 0(코칭 안 함)/10(진행)으로만 넘긴다(AI는 0인지만 본다). 콘텐츠 구성은 AI가 10/20분만 받아
 가까운 쪽으로 만든 뒤 고정 시간에 맞춰 비율대로 조정한다.
 
@@ -133,11 +135,13 @@ AI 쪽 브리핑 입력의 `coaching_min`은 0(코칭 안 함)/10(진행)으로�
 
 ## 브랜치·파일 담당
 역할별 브랜치끼리 병합해도 된다(11/01). 같은 파일을 두 브랜치에서 고치지 않는다: base.py·models·서비스·API·requirements·
-메모리 구현·`jobs/personalization.py`는 backend-service, `repositories/supabase.py`·`jobs/maintenance.py`·`supabase/*.sql`은 backend-db,
+메모리 구현·`jobs/seed_music.py`는 backend-service, `repositories/supabase.py`·`jobs/maintenance.py`·`supabase/*.sql`은 backend-db,
 `ai/`는 ai 담당. 이 브랜치에는 feat/backend-db와 feat/ai가 병합돼 있어 실제 `ai` 함수로 테스트한다(`tests/test_ai_real.py`).
 
-## 코칭 강도 학습 (AI 11/21)
-브리핑 때 정한 그날 전략 로그(1개)에 보상 = 단계 수행 비율(`coaching_reward`, 기상 성공은 넣지 않음)을 매긴다. 세션이 끝날 때(`/end`), 끝내지 못한 지난 7일은 다음 알람의 세션 시작 뒤 백그라운드에서. 한 번 매긴 날은 다시 하지 않는다. Bandit이 고른 날만 학습 상태(`global`)를 갱신하고, Rule 날은 보상만 기록한다. 코칭을 안 한 날·단계가 없는 날은 매기지 않는다.
+## 전략 학습 (11/30부터 대화 길이 밴딧)
+11/21의 코칭 강도 학습(보상 = 단계 수행 비율 `coaching_reward`)은 11/30에 대화 길이 밴딧으로 바뀌었다(아래 "대화 길이 밴딧" 절).
+세션 로그 하나에 보상을 한 번만 매기고, 세션이 끝날 때(`/end`) 매기지 못한 지난 7일 로그는 다음 세션 시작 뒤 백그라운드에서 매긴다(`list_unrewarded_logs`).
+Bandit이 고른 세션만 학습 상태(`length:user:{id}`)를 갱신하고, Rule 세션은 보상만 기록한다. 11/30 전 코칭 로그는 넣지 않는다.
 
 ## 기상 볼륨 개인화 (11/20 회의, AI B23, DB 11-22 `rs_wake_log`)
 그날 가장 먼저 울리는 모닝콜 하나로 하루 1행을 기록·학습한다(`services/wake_service.py`, 계산은 AI `wake_volume`).
@@ -160,7 +164,7 @@ AI를 쓸 수 없으면 사용자 값 → 직전 단계 → 1단계로 울리고
 **미루기는 예외(11/24 결정, AI CONTRACTS B25):** 버튼·말, 어느 통화에서든(확인 멘트를 마친 뒤 루틴·콘텐츠 통화 중이어도) 미루면 그날 기상은 실패다.
 `POST .../snooze`를 받으면 그날 모든 세션의 `wake_success`를 False로 되돌리고, 그 뒤에 확인 멘트를 마친 그날 세션도 실패로 판정한다.
 실패해도 브리핑·루틴은 그대로 진행한다. 확인 멘트를 끝내지 못한 채 세션이 끝나면 실패(기본값 FALSE)로 남는다.
-DB에 `rs_morning_session.snooze_count`, `wake_checked_at` 컬럼이 필요하다(backend-db에 요청).
+DB 칸 `rs_morning_session.snooze_count`, `wake_checked_at`(`10_wake_check.sql`).
 
 ## 대화 길이 밴딧·바로 끊으면 다시 걸기 (11/30 결정)
 
@@ -181,7 +185,9 @@ DB에 `rs_morning_session.snooze_count`, `wake_checked_at` 컬럼이 필요하�
 - **다시 걸기**: `ON`이고 바로 끊으면 5분 뒤 알람마다 1회(`redial_status` SCHEDULED → CONNECTED / CANCELED). 다시 건 통화는 브리핑 입력 AI `BriefingInput.rewake`
   (첫마디 "방금 끊으셨죠?"), 기상 볼륨 학습 제외, 같은 세션이라 포춘까지 마치면 그 세션의 기상 성공.
 - DB 칸(backend-db, 18·19번 반영 완료): `rs_morning_session.last_call_end_reason` CHECK에 `'DONE'`(12/1 `19_end_reason_done.sql`), `rs_morning_session.answer_count`·`quick_hangup_count`·`last_call_end_reason`·`redial_status`·`redial_at`,
-  `rs_user_setting.redial_enabled`·`redial_mode`·`redial_mode_changed_at`·`redial_off_notice_tries`, `rs_strategy_log.excluded_reason`(text), **`rs_bandit_state` 키 CHECK에 `'length:user:' || user_id` 추가(서버 배포 전에)**, 저장소 함수 `get_session_strategy_log`·`list_unrewarded_logs`(보상·제외 사유 둘 다 없는 것)·`exclude_strategy_log`.
+  `rs_user_setting.redial_enabled`·`redial_mode`·`redial_mode_changed_at`·`redial_off_notice_tries`, `rs_strategy_log.excluded_reason`(text), `rs_bandit_state` 키 CHECK에 `'length:user:' || user_id`, 저장소 함수 `get_session_strategy_log`·`list_unrewarded_logs`(보상·제외 사유 둘 다 없는 것)·`exclude_strategy_log`.
+  세션에 대화 길이·탐색 여부 칸은 만들지 않고 전략 로그(`session_id`·`strategy_id`·`explored`)로 대신한다(12/1 확정).
+- **통화 종료 이유 DONE(12/1)**: 앱은 종료 버튼·뒤로 가기만 USER, 순서대로 다음 통화로 넘어가거나 끝까지 마치면 DONE을 보낸다(앱 21d6616). DONE은 바로 끊음이 아니고 다시 걸기도 예약하지 않는다.
 
 ## 정의서에서 정하지 않아 기본안으로 구현한 것 (팀 확인 필요)
 - AI 판정 `not_done` → `STEP_STATUS = SKIPPED` (AI 파트 CONTRACTS 1-3 제안). `ambiguous`/`other`는 상태를 바꾸지 않고 `AI_VERDICT`만 남긴다.
@@ -197,11 +203,11 @@ DB에 `rs_morning_session.snooze_count`, `wake_checked_at` 컬럼이 필요하�
   규칙(30초 단위·합계 상한·최소 한 항목)에 걸리는 요청은 반영하지 않는다(`routine_rules.apply_changes`).
 - 밤 대화에서 하루 한정 변경에 동의했는데 다음 날 아침에 울릴 알람이 없으면 변경값을 저장하지 않는다.
 
-- 개인화 Bandit 상태는 전체 합산(`state_key = 'global'`), 최근 7일 기록으로 결정. 보상 기록·학습(`set_reward`, `learn`)은 6단계 하루 끝 배치.
 - 리포트 월간 그래프는 날짜별이 아니라 주 단위(1주~5주, AI `period_series` 기준) — 앱 화면과 맞출 것.
 - 일기 사진은 오늘 이전 날짜만 받는다.
 - 업로드 Content-Type은 Storage 버킷 허용 형식과 같게 검사한다(목소리 `audio/mp4`·`audio/x-m4a`·`audio/m4a`·`audio/aac`, 사진 `image/jpeg`, 다르면 415).
-- 음악 파일(RS_AI_MUSIC 행 + music 버킷 mp3)은 아직 만든 사람이 없다. AI 파트 `ai/tasks/music.py`의 프롬프트로 생성·업로드할 담당을 정해야 한다.
+- 음악 파일(RS_AI_MUSIC 행 + music 버킷 mp3)은 `jobs/seed_music.py`로 등록한다(재기상 5장르 + 수면 4무드 = 9곡, 프롬프트는 `ai/tasks/music.py`). 없으면 앱은 기본 알람음.
+- 중요한 날은 지금 서버 기본 규칙(내일 12시 전 일정, `wake_rules.is_important_day`)이다. AI B36 `judge_important_day` 연결은 아직이다.
 - 날씨: 앱이 브리핑 토큰 요청에 현재 위치(`location`: lat, lon, 한국어 지역 이름)를 매번 보내고 DB에 저장하지 않는다.
   서버가 OpenWeather 현재 날씨 + 5일/3시간 예보(오늘 남은 시간의 최고·최저·강수 확률)로 정리해 브리핑에 넣는다.
   같은 위치(약 1km)는 30분 캐시. 위치가 없거나 `OPENWEATHER_API_KEY`가 없거나 호출이 실패하면 날씨 없이 브리핑한다.

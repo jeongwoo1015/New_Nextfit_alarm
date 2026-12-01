@@ -1,6 +1,7 @@
-# Re:Spec(Nextfit) 전체 코드 정리 + 11/30 결정 반영 현황
+# Re:Spec(Nextfit) 전체 코드 정리 + 11/30 결정 반영 현황 (12/01 갱신)
 
-- 기준: 2026-11-30 밤, `origin/feat/backend-service` **e5d556b (push 완료)** = 15e692f(다시 걸기) + ce33a0d(feat/ai 11/30 병합) + e5d556b(AI 기준 맞춤·새 상태 키). 12/1 feat/backend-db(aa50580·d1ff4fb, `18_length_redial.sql` 본개발 DB 적용 완료) 병합 ce76a9e, feat/frontend df87535(자동 강도 토글 제거)는 아직 이 브랜치에 병합 안 함
+- 기준: 2026-12-01, `feat/backend-service` **982c260** = 11/30 구현(15e692f·e5d556b) + feat/ai 11/30 병합(ce33a0d) + feat/backend-db 12/1 병합(ce76a9e·a86f646, `18_length_redial.sql`·`19_end_reason_done.sql` 본개발 DB 적용 완료) + 통화 종료 이유 DONE(4d64caf).
+  **`main`에 병합·push 완료(281212c) → Render 배포 대상**(Render는 `main`을 배포). feat/frontend(07de8d3까지, 앱 DONE 전송·재부팅 복원)는 서버 브랜치에 병합하지 않음(앱 파일만 다름)
 - 함께 정리한 문서: 「대화 길이 밴딧 · 바로 끊으면 다시 걸기 — 파트별 할 일」(11/30, PDF 4쪽) → 8장. PDF 뒤에 바뀐 결정은 7-1
 - 완성본 목표: 8장(PDF 내용)과 7-1(그 뒤 결정)이 1~7장(지금 코드)에 모두 반영된 상태. 남은 일은 9·11·12장
 
@@ -21,9 +22,9 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 | `feat/frontend` | 이채원 | `frontend/RespecLive` |
 | `feat/ai` | 이예준 | `ai/` |
 | `feat/backend-db` | 서찬미 | `supabase/*.sql`, `backend/repositories/supabase.py`, `backend/jobs/maintenance.py`, `docs/*.docx` |
-| `feat/backend-service` | 임정우 | `backend/` 나머지(base.py·models·services·api·memory 저장소·clients) |
+| `feat/backend-service` | 임정우 | `backend/` 나머지(base.py·models·services·api·memory 저장소·clients), `main` 병합·배포 |
 
-파트 브랜치끼리 병합은 허용, 다른 파트 파일은 고치지 않는다. 발표 12/4.
+파트 브랜치끼리 병합은 허용, 다른 파트 파일은 고치지 않는다. 서버 배포 = `feat/backend-service`를 `main`에 병합해 push(Render 자동 배포). 발표 12/4.
 
 ---
 
@@ -41,7 +42,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 | `repositories/` | DB 접근 | `base.py`(인터페이스 7묶음), `memory.py`(테스트용), `supabase.py`(backend-db), `seed.py`, `registry.py` |
 | `clients/` | 외부 연결 | `ai_gateway.py`(유일하게 `ai.*`를 import, AI 없으면 503), `ai_stats.py`(리포트 통계), `fake_ai.py`(테스트), `weather.py`(OpenWeather, 30분 캐시) |
 | `jobs/` | 배치 | `maintenance.py`(30일 원문 정리·FAILED 재추출·탈퇴), `seed_music.py` |
-| `tests/` | pytest 33개 파일(288개 통과, 실제 DB 15개는 건너뜀) | 네트워크·DB 없이 메모리 저장소 + `fake_ai`, `test_ai_real.py`는 실제 `ai` 함수 |
+| `tests/` | pytest 33개 파일(12/01 289개 통과, 실제 DB 16개는 건너뜀) | 네트워크·DB 없이 메모리 저장소 + `fake_ai`, `test_ai_real.py`는 실제 `ai` 함수 |
 
 저장소 인터페이스(`repositories/base.py`) 7묶음: ① `UserRepository` ② `PresetRepository` ③ `AlarmRepository` ④ `NightRepository` ⑤ `SessionRepository` ⑥ `PersonalizationRepository` ⑦ `StorageClient`. 다른 사용자 행이면 None → 서버 404(존재 여부도 숨김).
 
@@ -74,7 +75,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 
 ### 2-3. supabase (DB)
 
-`01_schema.sql`(테이블 17개) → `02_security.sql`(RLS·버킷 4개) → `03_seed_presets.sql`(프리셋 M~Q) → `04_check.sql` → `05_test_data.sql`, 추가 변경 `06`~`18`(`18_length_redial.sql`까지, 11/30 대화 길이·다시 걸기). 정의서 최신판 `docs/Re Spec 최종 DB 테이블 정의서_11-30수정.docx`.
+`01_schema.sql`(테이블 17개) → `02_security.sql`(RLS·버킷 4개) → `03_seed_presets.sql`(프리셋 M~Q) → `04_check.sql` → `05_test_data.sql`, 추가 변경 `06`~`19`(`18_length_redial.sql` 11/30 대화 길이·다시 걸기, `19_end_reason_done.sql` 12/1 종료 이유 DONE). 정의서 최신판 `docs/Re Spec 최종 DB 테이블 정의서_12-01수정.docx`.
 
 | 테이블 | 내용 |
 |---|---|
@@ -96,13 +97,15 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 
 | 폴더 | 역할 |
 |---|---|
-| `alarm/` | 알람 예약(`AlarmScheduler`)·울림(`AlarmReceiver`)·알림·재부팅 재예약·취침 알림 |
+| `alarm/` | 알람 예약(`AlarmScheduler`)·울림(`AlarmReceiver`)·알림·재부팅 재예약(12/1부터 미루기·다시 걸기도 복원)·취침 알림 |
 | `audio/` | 알람음·진동, 재기상 음악, 수면 음악(포그라운드 서비스), 목소리 녹음·받아쓰기, 통화 오디오 |
 | `data/` | 서버 API(`RespecApi`, `ApiClient`), 로그인(`ServerAuth`), 기기 저장값(기상 볼륨·미루기·끝말잇기), 캘린더·위치 |
 | `live/` | Gemini Live 연결(`LiveClient`, `LiveSession`), 마이크 입력·음성 출력 |
 | `ui/` | 시작·로그인·온보딩, 홈, 알람, 모닝콜(`MorningCallScreen` 수신 → `MorningChatScreen` 대화 → `FortuneScene` → `MorningReportScreen`), 굿나잇콜, 콘텐츠·끝말잇기, 리포트, 일기, 내 정보, 설정, 넥스티 캐릭터 |
 
 하단 탭: 콘텐츠 · 리포트 · 홈 · 일기 · 내 정보.
+
+게임은 끝말잇기만 있다. 회의에서 게임을 초성게임으로 정했지만 AI·서버에 없어서 앱은 게임(`QUIZ`) 알람을 끝말잇기로 연다. 앱에는 초성게임 기록 카드(`ChosungCard`, `CHOSUNG`) 자리만 있다.
 
 ---
 
@@ -118,7 +121,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 2. 받기 전: 기상 볼륨으로 울림, 8초 무응답이면 재기상 음악(`/rewake`). 첫 반응 단계 보고 `/wake-volume`.
 3. 미루기 `/snooze` — 버튼(5분)·말(`reschedule_alarm`), 알람마다 3번. 3번 다 미룬 알람이 다시 울리면 자동 연결(`auto_connected`).
 4. 브리핑 `/briefing-token` — 세션의 대화 길이(처음이면 이때 결정·로그), 날씨, 일정, 어젯밤 기록. 확인 멘트 마침 `/wake-check`, 잠든 시각 `/bedtime`.
-5. **통화가 끝날 때마다 `/call-end`(11/30)** — 종료 이유·통화 종류(`call`)·transcript. 브리핑 통화만 바로 끊음·대답 횟수를 판정하고, 다시 걸기 모드가 켜져 있으면 5분 뒤 다시 걸기 예약.
+5. **통화가 끝날 때마다 `/call-end`(11/30)** — 종료 이유(종료 버튼·뒤로 가기 = USER, 순서대로 넘어감 = DONE(12/1))·통화 종류(`call`)·transcript. 브리핑 통화만 바로 끊음·대답 횟수를 판정하고, 다시 걸기 모드가 켜져 있으면 5분 뒤 다시 걸기 예약.
 6. 포춘 `/fortune-token` → 루틴·콘텐츠 `/coaching-token` → 판정 `/steps/{n}/verdict` 등.
 7. 포춘까지 끝까지 마치면 `/complete`(리포트 기상 성공), 종료 `/end`(대화 길이 보상·학습, 미루기·다시 걸기로 다시 울릴 예정이면 그 뒤로 미룸).
 
@@ -246,7 +249,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 - **미루기**: 버튼·말 합쳐 알람마다 3번(`SNOOZE_LIMIT`). 3번 다 미룬 알람이 다시 울리면 자동 연결. 볼륨 학습에는 영향 없음.
 - **다시 걸기(11/30)**: 미루기 3회와 따로 센다. 다시 건 통화로 포춘까지 마치면 같은 세션의 기상 성공.
 
-## 7. 서버의 11/30 구현 (15e692f + e5d556b, push 완료)
+## 7. 서버의 11/30 구현 (15e692f + e5d556b, 12/1 DONE 4d64caf, main 병합 281212c)
 
 | 위치 | 내용 |
 |---|---|
@@ -260,7 +263,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 | `services/user_service.py` | `redial_enabled=false`면 모드 OFF·안내 없음 |
 | `clients/ai_gateway.py` | `today_intensity` 제거, `decide_strategy` = `LengthBandit` + `important_day`, `learn_strategy` = `length_outcome`(제외 사유 포함), `judge_call` = AI `answered_first_question`·`answer_count`, `redial_notice_announced` = AI `rewake_announced`, 브리핑 `rewake`·굿나잇콜 `rewake_notice` 전달 |
 | `repositories/base.py`·`memory.py` | `get_session_strategy_log`, `list_unrewarded_logs`(보상·제외 사유 없는 것), `exclude_strategy_log` |
-| `tests/test_redial.py` 외 | 다시 걸기·세션 단위 학습·옛 상태 보존 테스트 (backend 288 + ai 655 통과) |
+| `tests/test_redial.py` 외 | 다시 걸기·세션 단위 학습·옛 상태 보존·DONE 정상 종료 테스트 (12/01 backend 289 통과, 11/30 ai 655 통과) |
 
 ### 7-1. AI 기준으로 맞춘 것 (11/30 저녁, 팀 확정)
 | 항목 | PDF | 확정(AI 기준) | 서버 반영 |
@@ -344,7 +347,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 
 ---
 
-## 9. PDF 항목별 반영 현황 (11/30 밤, e5d556b push 기준)
+## 9. PDF 항목별 반영 현황 (12/01, 982c260 · main 281212c 기준)
 
 표기: ✅ 완료 / 🟡 일부 / ⬜ 아직 / (브랜치) = 아직 병합 안 한 곳에만 있음. feat/ai는 병합 완료(ce33a0d)
 
@@ -366,16 +369,16 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 ### 9-2. Backend-Service
 | # | 항목 | 상태 | 남은 것 |
 |---|---|---|---|
-| 1 | 대화 길이 밴딧 교체 | 🟡 | `LengthBandit`·`important_day`·세션 단위 로그·재사용·새 상태 키 `length:user:{id}` 완료. 브리핑 길이는 전략 문장의 표시로 전달(AI가 `conversation_length` 없이도 같은 길이). **세션에 길이·탐색 여부 칸 저장만 남음**(DB 칸 필요) |
+| 1 | 대화 길이 밴딧 교체 | ✅ | `LengthBandit`·`important_day`·세션 단위 로그·재사용·새 상태 키 `length:user:{id}` 완료. 브리핑 길이는 전략 문장의 표시로 전달(AI가 `conversation_length` 없이도 같은 길이). 세션의 길이·탐색 여부는 전략 로그로 대신(12/1 확정) |
 | 2 | 자동 강도 제거 | ✅ | — |
-| 3 | 바로 끊음 기록 API | ✅ | `POST …/call-end` (`call` 필수, 브리핑만 판정), AI 판정 함수 사용 |
-| 4 | 보상 계산·학습 | ✅ | `length_outcome`, 제외 사유 저장(`excluded_reason`, 다시 매기지 않음), 11/30 전 코칭 로그 제외. DB 칸 필요 |
-| 5 | 다시 걸기 모드 상태 | ✅ | DB 칸 필요(9-3) |
+| 3 | 바로 끊음 기록 API | ✅ | `POST …/call-end` (`call` 필수, 브리핑만 판정), AI 판정 함수 사용. 12/1 정상 종료 `DONE` 추가 |
+| 4 | 보상 계산·학습 | ✅ | `length_outcome`, 제외 사유 저장(`excluded_reason`, 다시 매기지 않음), 11/30 전 코칭 로그 제외. DB 반영 완료 |
+| 5 | 다시 걸기 모드 상태 | ✅ | DB 반영 완료(9-3) |
 | 6 | 다시 걸기 예약·취소 | ✅ | — |
 | 7 | 볼륨 학습 제외 | ✅ | `_auto(s)` |
 | 8 | 리포트 기상 성공 | ✅ | 같은 세션이라 `/complete` 그대로 |
 | 9 | 굿나잇콜 안내 지시·반영 | ✅ | `rewake_notice` 전달, `rewake_announced`로 확인. 실제 모델 통화 확인은 남음 |
-| 10 | 메모리 저장소·테스트·통합·Render | 🟡 | 메모리·테스트 됨(backend 288·ai 655 통과), push 완료. 통합 테스트, Render 확인 남음 |
+| 10 | 메모리 저장소·테스트·통합·Render | 🟡 | 메모리·테스트 됨(backend 289·ai 655 통과), main 병합·push(281212c). Render 배포 확인(Events에 281212c, `/docs`에 DONE), `PERSONALIZATION_MODE=bandit`, 통합 테스트 남음 |
 
 ### 9-3. Backend-DB (12/1 완료, `18_length_redial.sql` 본개발 DB 적용, 정의서 11-30판)
 | # | 항목 | 상태 | 반영 내용 |
@@ -391,9 +394,9 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 ### 9-4. Frontend
 | # | 항목 | 상태 |
 |---|---|---|
-| 1·2 | 종료 이유 + 통화 종류(`call`) + transcript를 `call-end`로 전송 | ✅ (feat/frontend 8ab81ad) — 순서대로 넘어갈 때 USER → **DONE으로 바꾸기 남음** |
+| 1·2 | 종료 이유 + 통화 종류(`call`) + transcript를 `call-end`로 전송 | ✅ (feat/frontend 8ab81ad), 순서대로 넘어갈 때 DONE(21d6616, 12/1) |
 | 3 | 자동 올리기 토글 제거 | ✅ (feat/frontend df87535) |
-| 4 | `redial_at`에 로컬 알람, 받기 없이 연결(`redial: true`) | ✅ (8ab81ad) |
+| 4 | `redial_at`에 로컬 알람, 받기 없이 연결(`redial: true`) | ✅ (8ab81ad), 재부팅 뒤 복원·알람 삭제·로그아웃 때 취소(07de8d3, 12/1) |
 | 5 | 예약 취소 → `/redial/cancel` | ✅ (8ab81ad) |
 | 6 | "다시 걸기" 끄기 토글(`PATCH /settings {redial_enabled}`) | ✅ (8ab81ad) |
 | 7 | 화면 변화 없음 확인 | ⬜ |
@@ -414,14 +417,14 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 
 `length_outcome` 입력: `length` = 로그 `strategy.conversation_length`(없으면 11/30 전 로그라 제외), `fortune_done` = `flow_completed_at` 있음, `rewake_count`, `snooze_count`(버튼·말 합), `hung_up` = `quick_hangup_count > 0`, `answers` = 세션 `answer_count`(브리핑 통화 합, None이면 준수 확인 건너뜀).
 
-## 11. PDF와 구현이 다른 점 (①~④·⑥·⑦ 끝, ⑤·⑧ 확인 남음)
+## 11. PDF와 구현이 다른 점 (①~⑦ 끝, ⑧ 확인 남음)
 
 | # | 내용 | PDF | 지금 구현 | 결정·제안 |
 |---|---|---|---|---|
 | ① | 0.5 보상의 미루기 | 말로 미루기 | — | **결정: AI 기준(버튼+말 합산)**, 반영 완료 |
 | ② | 대답 기준 | 2글자 이상 | — | **결정: AI 기준(1자 이상, 연속 발화 1번)**, 반영 완료 |
 | ③ | 대답 횟수 범위 | 언급 없음 | — | **결정: AI 기준(브리핑 통화만)**, `call-end`에 `call` 필수로 반영 완료 — 앱이 보내야 함 |
-| ④ | 밴딧 상태 키 | `user:{id}` 유지 + 옛 행 보존 | 같은 키면 옛 행이 덮어써짐 | **결정(11/30): 새 키 `length:user:{id}`**. 서버 반영 완료, DB CHECK 수정 필요(서버보다 먼저 배포). 옛 `user:{id}` 행은 그대로 보존 |
+| ④ | 밴딧 상태 키 | `user:{id}` 유지 + 옛 행 보존 | 같은 키면 옛 행이 덮어써짐 | **결정(11/30): 새 키 `length:user:{id}`**. 서버 반영, DB CHECK 수정 완료(12/1). 옛 `user:{id}` 행은 그대로 보존 |
 | ⑤ | 세션에 길이·탐색 여부 | 저장 | DB·서버 모두 칸 없음. 전략 로그에 `session_id`·`strategy_id`(길이)·`explored`가 이미 세션마다 1행 | ✅ 12/1 확정: 세션 칸은 만들지 않고 전략 로그로 대신(중복 저장 안 함) |
 | ⑥ | 제외 사유 로그 | `rs_strategy_log`에 칸 | `excluded_reason` 칸·`exclude_strategy_log` | 완료(12/1 DB 반영) |
 | ⑦ | app_config 상수 | DB `app_config` | `codes.py` 상수 | DB에 만들지 않기로(12/1 찬미). `codes.py` 그대로 |
@@ -441,13 +444,15 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 - [x] (db) `rs_bandit_state` 키 CHECK 수정 — 12/1 본개발 DB 적용 완료
 - [x] (service) push 완료(e5d556b) — 찬미·채원에게 요청 전달
 - [x] (db) 세션 칸, 설정 칸, `rs_strategy_log.excluded_reason`, 저장소 함수 3개, `supabase.py` 반영(12/1, 병합 ce76a9e)
-- [ ] (service) 병합본 push → Render 배포, `PERSONALIZATION_MODE=bandit` 확인
+- [x] (service) 병합본 `main` 병합·push(281212c, 12/1) — Render가 `main`을 배포(그 전 배포는 11/28 `bcec1e1`)
+- [ ] (service) Render 배포 확인(Events에 281212c, `/docs` call-end에 DONE), `PERSONALIZATION_MODE=bandit` 확인
 - [x] (app) `call-end` 전송(종료 이유 + 통화 종류 `call` + transcript), 다시 걸기 예약·취소·토글(8ab81ad)
-- [x] 정상 종료 `DONE`(12/1): 서버 반영 → DB CHECK에 'DONE' 추가(`19_end_reason_done.sql`, 본개발 DB 적용) → 서버 배포
-- [ ] (app) 순서대로 넘어갈 때 `reportCallEnd("DONE")` 전송(MorningChatScreen.kt 브리핑·포춘·코칭 3곳)
+- [x] 정상 종료 `DONE`(12/1): 서버 반영 → DB CHECK에 'DONE' 추가(`19_end_reason_done.sql`, 본개발 DB 적용 확인) → main 병합
+- [x] (app) 순서대로 넘어갈 때 `reportCallEnd("DONE")` 전송(21d6616), 재부팅 뒤 미루기·다시 걸기 복원(07de8d3)
 
 **12/2**
-- [ ] (app) `redial_at` 로컬 알람·`redial: true` 자동 연결, `/redial/cancel`, 다시 걸기 토글
+- [x] (app) `redial_at` 로컬 알람·`redial: true` 자동 연결, `/redial/cancel`, 다시 걸기 토글(8ab81ad)
+- [ ] (팀) `feat/frontend`를 `main`에 넣을지(서버 배포와는 무관, 최종 제출용)
 - [ ] (service) 굿나잇콜 `rewake_notice` 흐름 실제 모델로 확인
 - [ ] (service·app) 중요한 날 AI 판단 연결(B36, 5-1): 밤 토큰에서 `judge_important_day`, `wake_raise_reason`, 앱 캘린더 `recurring`
 
