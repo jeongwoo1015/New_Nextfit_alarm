@@ -122,7 +122,7 @@ AI 모닝콜·모닝루틴 앱. 밤에 굿나잇콜로 하루를 정리하고, �
 3. 미루기 `/snooze` — 버튼(5분)·말(`reschedule_alarm`), 알람마다 3번. 3번 다 미룬 알람이 다시 울리면 자동 연결(`auto_connected`).
 4. 브리핑 `/briefing-token` — 세션의 대화 길이(처음이면 이때 결정·로그), 날씨, 일정, 어젯밤 기록. 확인 멘트 마침 `/wake-check`, 잠든 시각 `/bedtime`.
 5. **통화가 끝날 때마다 `/call-end`(11/30)** — 종료 이유(종료 버튼·뒤로 가기 = USER, 순서대로 넘어감 = DONE(12/1))·통화 종류(`call`)·transcript. 브리핑 통화만 바로 끊음·대답 횟수를 판정하고, 다시 걸기 모드가 켜져 있으면 5분 뒤 다시 걸기 예약.
-6. 포춘 `/fortune-token` → 루틴·콘텐츠 `/coaching-token` → 판정 `/steps/{n}/verdict` 등.
+6. 어젯밤 한마디 재생 → 루틴·콘텐츠 `/coaching-token`(판정 `/steps/{n}/verdict` 등) → 포춘 `/fortune-token`. 순서는 AI `morning_plan`(11/12 회의: BRIEFING → ONE_LINER → COACHING → FORTUNE, 세션 시작 응답의 `morning_plan`).
 7. 포춘까지 끝까지 마치면 `/complete`(리포트 기상 성공), 종료 `/end`(대화 길이 보상·학습, 미루기·다시 걸기로 다시 울릴 예정이면 그 뒤로 미룸).
 
 ---
