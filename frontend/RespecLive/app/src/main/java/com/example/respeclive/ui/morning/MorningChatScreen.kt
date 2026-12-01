@@ -294,11 +294,11 @@ fun MorningChatScreen(
     /**
      * 열려 있는 통화가 끝났다고 서버에 보고 (11/30 call-end). 첫 질문에 대답하기 전에 직접 끊었는지는 서버가 transcript로 판정하므로
      * 바로 끊어도 그 통화의 원문을 꼭 보냄. 다시 걸기가 켜진 사용자가 바로 끊었으면 서버가 준 시각(5분 뒤)에 알람을 예약.
-     * reason: USER 사용자가 끊음(종료 버튼·뒤로 가기) 또는 순서대로 다음 통화로 넘어감 / ERROR 연결 오류 / INTERRUPTED 화면을 벗어남.
+     * reason: USER 사용자가 끊음(종료 버튼·뒤로 가기) / DONE 순서대로 다음 통화로 넘어가거나 끝까지 마침 (12/1, 바로 끊음으로 보지 않음)
+     * / ERROR 연결 오류 / INTERRUPTED 화면을 벗어남.
      * 끊기 직전에 폰 전화가 울렸으면 USER 대신 INTERRUPTED.
-     * userHangup: 사용자가 직접 끊었을 때만 true. 순서대로 넘어간 통화를 바로 끊음으로 잘못 판정해도 다시 걸기는 예약하지 않음
      */
-    fun reportCallEnd(reason: String, userHangup: Boolean = false) {
+    fun reportCallEnd(reason: String) {
         val call = openCallKind[0] ?: return
         openCallKind[0] = null
         val sid = sessionId ?: initialSession?.optJSONObject("session")?.optString("session_id")?.takeIf { it.isNotBlank() } ?: return
@@ -312,13 +312,13 @@ fun MorningChatScreen(
         ApiClient.scope.launch {
             val r = RespecApi.callEnd(sid, why, call, transcript) ?: return@launch
             val at = r.redialAtMs ?: return@launch
-            if (userHangup && why == "USER") RedialStore.schedule(app, alarm, sid, at)
+            if (why == "USER") RedialStore.schedule(app, alarm, sid, at)
             else RespecApi.cancelRedial(sid)
         }
     }
 
     fun finish() {
-        reportCallEnd("USER", userHangup = true)
+        reportCallEnd("USER")
         if (snoozedByVoice) {
             // 안내 음성 도중에 종료를 눌렀으면 아직 보내지 않은 미루기를 지금 보냄 (이미 보냈으면 그대로)
             (sessionId ?: initialSession?.optJSONObject("session")?.optString("session_id")?.takeIf { it.isNotBlank() })
@@ -716,7 +716,7 @@ fun MorningChatScreen(
             if (read || t.text != null) delay(FORTUNE_HOLD_MS)
             // 포춘 세션에서 온 함수 호출은 쓰지 않음
             while (toolEvents.tryReceive().isSuccess) Unit
-            reportCallEnd("USER")
+            reportCallEnd("DONE")
             return true
         }
 
@@ -779,7 +779,7 @@ fun MorningChatScreen(
             client.awaitReplyEnd()
             client.pauseMic()
             reportLock.withLock { flushHeld() }      // 아직 보류 중인 판정도 AI의 판정대로 기록 (리포트에 반영)
-            reportCallEnd("USER")
+            reportCallEnd("DONE")
             if (snoozed) voiceSnooze(sid)
             return snoozed
         }
@@ -821,7 +821,7 @@ fun MorningChatScreen(
         val briefingEvent = toolEvents.receive()
         client.awaitReplyEnd()      // AI의 마지막 말을 끝까지 들려줌
         client.pauseMic()
-        reportCallEnd("USER")       // 브리핑 통화 끝 (대답 횟수는 서버가 이 원문으로 셈)
+        reportCallEnd("DONE")       // 브리핑 통화 끝 (대답 횟수는 서버가 이 원문으로 셈)
 
         if (briefingEvent == "reschedule_alarm") {
             voiceSnooze(sid)
